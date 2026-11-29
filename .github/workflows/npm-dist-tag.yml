@@ -1,0 +1,82 @@
+name: npm dist-tag
+
+# 把某个 dist-tag（默认 latest）重指到「已经发布过」的版本。
+#
+# 典型场景：刚发的正式版有问题，把 latest 指回上一个好版本。
+# 不发布新版本、不删版本、完全可逆——随时能再指回来。
+#
+# 触发：Actions →「npm dist-tag」→ Run workflow，填目标版本。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 目标版本（必须是已发布的精确版本号，例如 0.3.0）
+        required: true
+        type: string
+      dist_tag:
+        description: 要重指的 dist-tag
+        required: false
+        default: latest
+        type: string
+      dry_run:
+        description: 只预览会发生什么，不实际改动
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  retag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Show current dist-tags
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > "$HOME/.npmrc"
+          npm dist-tag ls @vuact/gwm || true
+
+      - name: Repoint dist-tag
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          DIST_TAG: ${{ inputs.dist_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > "$HOME/.npmrc"
+          for pkg in $(node -e '
+            const { readdirSync, readFileSync, existsSync } = require("node:fs");
+            const names = [];
+            for (const dir of readdirSync("packages")) {
+              const file = `packages/${dir}/package.json`;
+              if (!existsSync(file)) continue;
+              const manifest = JSON.parse(readFileSync(file, "utf8"));
+              if (manifest.private !== true && manifest.name) names.push(manifest.name);
+            }
+            console.log(names.join(" "));
+          '); do
+            target="${pkg}@${VERSION}"
+            if ! npm view "$target" version >/dev/null 2>&1; then
+              echo "${target} is not published; refusing to retag." >&2
+              exit 1
+            fi
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "[dry-run] npm dist-tag add ${target} ${DIST_TAG}"
+            else
+              npm dist-tag add "$target" "$DIST_TAG"
+            fi
+          done

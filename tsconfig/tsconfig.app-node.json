@@ -1,0 +1,17 @@
+{
+  // 职责：Node 应用（服务端 / CLI / worker）的共享配置，只做类型检查
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    // 允许被根 solution-style references 引用并参与增量构建
+    "composite": true,
+    // 应用运行时由 Vite / tsup 等打包器消费，保持 ESNext + bundler 与 app-vue 对齐
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "lib": ["ES2023"],
+    "types": ["node"],
+    // app 只做类型检查，真正构建交给打包器或运行时
+    "noEmit": true
+  }
+}

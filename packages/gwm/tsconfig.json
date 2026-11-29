@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig/tsconfig.lib-node.json",
+  "include": ["src/**/*"],
+  "exclude": ["src/**/__tests__/**"],
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src",
+    "declaration": true
+  }
+}

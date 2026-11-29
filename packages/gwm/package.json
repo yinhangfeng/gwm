@@ -1,0 +1,46 @@
+{
+  "name": "@vuact/gwm",
+  "version": "0.3.0",
+  "description": "Git Workspace Manager：按 host/owner/repo 定位与管理 git 仓库，支持 bare + worktree 与 plain 布局",
+  "keywords": [
+    "ai-agent",
+    "cli",
+    "git",
+    "monorepo",
+    "workspace",
+    "worktree"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yinhangfeng/gwm.git",
+    "directory": "packages/gwm"
+  },
+  "bin": {
+    "gwm": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "skill"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc -b"
+  },
+  "dependencies": {
+    "commander": "^15.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "catalog:"
+  }
+}

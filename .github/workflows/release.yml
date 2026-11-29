@@ -1,0 +1,91 @@
+name: Release
+
+# 打 tag 触发发布。tag 形如 v0.3.0（latest）或 v0.3.0-beta.0（beta dist-tag）。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  # npm Trusted Publishing（OIDC）与 provenance 都依赖这个权限；不需要任何长期 token。
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      # 用事件里的不可变 SHA，而不是 ref 名：tag 在运行排队期间被移动时，
+      # 否则会出现「发布的 tarball 来自 A、校验的源码是 B」的错位。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Enable pnpm
+        run: |
+          corepack enable pnpm
+          pnpm --version
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Configure git identity for tests
+        run: |
+          git config --global user.name "gwm ci"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+
+      - name: Check
+        run: pnpm check
+
+      - name: Build
+        run: pnpm build
+
+      # fail-closed：tag 必须与所有可发布包版本完全一致，否则不发布。
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          eval "$(pnpm run --silent verify:release-tag | grep -E '^[A-Z_]+=')"
+          echo "version=$RELEASE_VERSION dist-tag=$NPM_DIST_TAG kind=$RELEASE_KIND"
+          echo "packages=$RELEASE_PACKAGE_NAMES"
+          test -n "$RELEASE_VERSION"
+          test -n "$NPM_DIST_TAG"
+
+      # 认证优先走 Trusted Publishing：pnpm 11.6+ 会自己完成 id-token 换取短期发布凭证，
+      # 不需要任何 secret。只有包在 npm 上还不存在（首次发布）或临时排障时，才用 NPM_TOKEN。
+      - name: Publish workspace packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          eval "$(pnpm run --silent verify:release-tag | grep -E '^[A-Z_]+=')"
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "auth: NPM_TOKEN"
+            echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > "$HOME/.npmrc"
+          else
+            echo "auth: OIDC trusted publishing"
+          fi
+          index=1
+          for pkg_dir in $RELEASE_PACKAGE_DIRS; do
+            pkg_name="$(node -p "require('./${pkg_dir}/package.json').name")"
+            echo "[$index/$RELEASE_PACKAGE_COUNT] checking ${pkg_name}@${RELEASE_VERSION}"
+            if npm view "${pkg_name}@${RELEASE_VERSION}" version >/dev/null 2>&1; then
+              echo "${pkg_name}@${RELEASE_VERSION} already published; skipping."
+            else
+              echo "publishing ${pkg_name}@${RELEASE_VERSION} with dist-tag ${NPM_DIST_TAG}"
+              pnpm --filter "${pkg_name}" publish --tag "$NPM_DIST_TAG" --no-git-checks
+            fi
+            index=$((index + 1))
+          done

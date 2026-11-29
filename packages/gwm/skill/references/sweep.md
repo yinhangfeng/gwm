@@ -1,0 +1,319 @@
+# gwm sweep（产物与闲置 worktree 回收）
+
+`gwm sweep` 是**机器级、显式 roots、cron 驱动**的清理入口，负责两件事：
+
+1. **产物回收**：任意 Git 仓库里闲置且可再生成的构建产物（默认进回收站）。
+2. **整棵 linked worktree 回收**：闲置、干净、已推送的 worktree 目录与 Git 注册
+   （需 `worktrees.enabled: true` 显式授权）。
+
+`gwm gc` 已移除。产物名单、consent、状态与锁只有 sweep 一套。
+
+## 主路径
+
+```bash
+gwm sweep scan   --root ~/code --json          # 只读预览，不写盘不删除
+gwm sweep scan   --root ~/code --worktrees     # 同时评估整棵 worktree（只读）
+gwm sweep scan   --root ~/code --idle-for 7d   # 单次改阈值，只看 7 天没动的
+gwm sweep clean  --root ~/code                 # 默认 dry-run，只打印计划
+gwm sweep clean  --root ~/code --yes           # 执行，默认进回收站
+gwm sweep clean  --worktrees --yes             # 同时整棵回收闲置 worktree
+gwm sweep enable --yes                         # 写配置：allowUnattended: true
+gwm sweep enable --worktrees --yes             # 追加 worktrees.enabled: true
+gwm sweep disable                              # 关掉两个危险开关
+gwm sweep status --json                        # 配置/阈值/上次运行/调度状态
+gwm sweep log --tail 50                        # 动作日志（JSONL）
+gwm sweep roots --suggest                      # 从现有 gwm 配置反推候选扫描根
+
+gwm sweep trash list                           # 回收站里的清理批次
+gwm sweep trash restore latest --yes           # 整批回退最近一次清理
+gwm sweep trash restore <batch> --item dist    # 只回退批次里的单项
+gwm sweep trash purge --dry-run                # 看哪些批次已过期
+```
+
+`roots --suggest` 是**只读诊断**，不会写入配置。它从 `cloneDir`、每个已声明仓库的
+owner-resolved `cloneDir`、以及仓库 primary 的父目录推导候选，每个候选都过一遍
+`validateSweepRoot` 与去重。被拒绝的候选会连同原因一起报告——例如 `cloneDir` 本身
+是 Git 仓库（sweep 的 root 应当是仓库之上的一层）、或父目录正好是家目录。
+
+去重时**保留内层而非外层**：`cloneDir` 是用户明确配置的范围，而由仓库父目录推导出的
+候选往往更宽。建议更宽的范围会悄悄扩大删除面，方向是错的。
+
+定时任务安装（需要配置 `allowUnattended: true`，且必须显式 `--yes`）：
+
+```bash
+gwm sweep install-cron --at 03:30 --yes
+gwm sweep install-cron --at 03:30 --dry-run          # 只看将写入的 unit / 条目
+gwm sweep install-cron --backend crontab --yes       # 强制用 crontab
+gwm sweep install-cron --no-verify --yes             # 跳过安装后自检
+gwm sweep uninstall-cron
+```
+
+**后端选择**（`--backend auto|systemd|crontab|launchd`，默认 `auto`）：
+
+| 平台                      | auto 的选择 | 单元                           | 位置                      |
+| ------------------------- | ----------- | ------------------------------ | ------------------------- |
+| macOS                     | launchd     | `dev.gwm.sweep.plist`          | `~/Library/LaunchAgents/` |
+| Linux（有用户级 systemd） | systemd     | `gwm-sweep.timer` + `.service` | `~/.config/systemd/user/` |
+| Linux（无 systemd）       | crontab     | marker + 命令行                | `crontab -e`              |
+
+systemd 优先的原因是 `Persistent=true` 原生补跑错过的运行（关机/休眠），且
+`systemctl --user list-timers` 能直接回答下次/上次触发时间。
+
+**macOS 的补跑差异**：launchd 没有 `Persistent=true` 的等价物，`StartCalendarInterval`
+在休眠期间不触发也不会补。因此 plist 额外设 `RunAtLoad`，登录时跑一次作为最接近的
+替代；重复执行由 `sweep` 自身的失败冷却与状态判定兜住。plist 还设 `LowPriorityIO` 与
+`Nice=10`，因为磁盘扫描是 I/O 密集但优先级低的任务。
+
+**macOS 的回收站差异**：`~/.Trash` 是扁平目录，没有 `files/`/`info/` 分层，也没有
+`.trashinfo`。原始路径只能靠 `actions.log` 的 `trashPath` 追溯（`gwm sweep log` 可查）。
+外接卷用 `.Trashes/<uid>/`。**保留期清理在 macOS 上刻意不做**：`~/.Trash` 由 Finder
+管理，没有删除时间元数据，按 mtime 推断会误删用户手动丢进回收站、只是很久没碰的文件。
+
+**单位完全自描述**：service 里写死 `HOME`、`PATH`、`LANG`、`LC_ALL` 与 `--config`，
+不依赖 systemd 会话继承的环境。tier / 名单与 `--idle-for` 也固化进 `ExecStart`——
+之后改配置文件不会改变已安装任务的行为，想改就重跑 `install-cron`。
+
+**安装后自检**：装完立即用同一份环境跑一次只读 `sweep scan --json`。不只看退出码，
+还检查 `disposition`——root 缺失或权限不足时 `scan` 仍以 0 退出但整体是 `partial`，
+那种任务装上也做不了事。自检失败会**回滚到安装前的单位文件与启用状态**（不是删除：
+用户原本可能已经装好了）。
+
+## 配置
+
+`~/.gwm-sweep.json`（`SWEEP_CONFIG` 可覆盖）。
+
+`--config` 可以写在父命令或子命令位置，两者等价；同时给出时子命令优先：
+
+```bash
+gwm sweep --config /path/to/sweep.json scan
+gwm sweep scan --config /path/to/sweep.json
+```
+
+没有配置文件也能用：传 `--root` 即可，其它字段走内置默认。只有 `--auto`、
+`install-cron` 与 `enable` 需要配置文件存在。**不复用** `.gwm-config.json`：后者按
+cwd 向上发现，cron 的 cwd 与交互式 shell 不同会读到另一份配置。
+
+```json
+{
+  "version": 2,
+  "roots": ["/home/me/code"],
+  "idleFor": "30d",
+  "tiers": ["regenerable"],
+  "worktrees": {
+    "enabled": false,
+    "idleFor": "45d",
+    "mode": "remove",
+    "remoteProof": true
+  },
+  "mode": "trash",
+  "allowUnattended": true,
+  "trash": { "retention": "15d" },
+  "exclude": ["vendor-snapshots"],
+  "maxDepth": 16,
+  "artifactDepth": 3,
+  "checkoutDepth": 2,
+  "repositoryLimits": { "maxEntries": 200000, "maxMs": 60000 },
+  "sizeLimits": { "maxEntries": 50000, "maxMs": 2000 },
+  "limits": { "maxEntries": 3000000, "maxMsPerRoot": 300000 }
+}
+```
+
+- `roots` **必须显式给**，绝不默认 `$HOME`。拒绝 `/`、家目录本身、家目录祖先、顶层
+  系统目录、相对路径、互相嵌套；symlink 解析后再判断。
+- `idleFor` 是**唯一**的闲置阈值：`scan` 报可删、`clean` 真删都用它，所以预览与真实执行一致。
+- **产物选择二选一**：`tiers`（分组）与 `artifacts`（精确名单）互斥。`tiers` 默认
+  `["regenerable"]`；`regenerable_expensive`（`node_modules`/`.venv`/`Pods`）需显式开启。
+  `artifacts` 只接受注册表里的名字，**允许空数组**——配合 `worktrees.enabled` 就是
+  "只回收 worktree，不删产物"。
+- `worktrees.enabled` 默认 `false`；`idleFor` 默认 `45d`，与产物阈值独立（比产物更保守）；
+  `mode` 默认 `remove`（`git worktree remove`），可改 `trash`；`remoteProof` 默认
+  `true`（删除前定向 fetch 一个分支）。
+- `trash.retention` 默认 `15d`：回收站里的**批次**超过它整体清理。
+- `mode` 默认 `trash`。`permanent` 直接删除，不可恢复，且必须配置里显式允许。
+- `allowUnattended` 默认 `false`；`--auto` 与 `install-cron` 都要求它为 `true`。
+
+## 会删什么、不会删什么
+
+### 产物
+
+**会删**：项目根与一层子包内、命中产物名（或 `artifacts` 名单）、被 `git check-ignore`
+正向忽略、无 tracked 内容、目录内无 `.git` 的产物目录。
+
+**绝不删**：
+
+- worktree 目录、branch ref、Git 对象（整棵回收见下一节，且必须显式授权）
+- tracked 内容（包括 tracked 的 `dist/`）
+- 含 `.git` 的产物目录（`.venv/src` 里的可编辑安装、`node_modules` 里的 `npm install -e` checkout）
+- symlink 产物、跨挂载点内容
+- 机器级缓存（pnpm store、Go mod cache、npm cache、Docker、AI 模型、Xcode）
+- 测试 fixture 路径（`.superpowers`/`fixtures`/`test-fixtures`/`__fixtures__`/`__tests__`）
+
+产物目录是**整体**删除的，其中的 ignored 内容会一起消失：`.env`、本地数据库、日志、
+e2e 凭证、手改过的依赖。默认进回收站所以可恢复，但 `mode: "permanent"` 或
+`--permanent` 下不可恢复。
+
+`changed_since_scan` 的边界：删除前对比产物根的 `dev`/`ino`/`size`/`mtime`/`ctime`
+元组，它**缩小**但不消除竞态窗口——内部已有文件被改写时父目录元组不变，同一时钟
+tick 内的目录项增删也可能共享同一个 `mtimeNs`。真正的保护来自前置门禁（正向
+`git check-ignore`、无 tracked 内容、无嵌套 `.git`）与"产物可再生成"这个前提。
+
+### 整棵 worktree
+
+只有 `worktrees.enabled: true` 才授权。授权后 `scan` 与 `clean` 都自动包含 worktree
+（预览即真实执行）；`--worktrees` 只用于未授权时预览候选，`clean` 带它会直接拒绝。删除方式：
+
+- `mode: "remove"`（默认）：`git worktree remove`，**保留 branch ref 与 Git 对象**，
+  恢复只需 `gwm get <repo-ref> --worktree <branch>`。
+- `mode: "trash"`：目录移入回收站，随后 `git worktree prune` 清掉 stale 注册；
+  文件在回收站里，恢复要重新 `git worktree add`。
+
+删除前必须全部通过：
+
+1. 是 linked worktree（primary 永不整棵回收）
+2. 未被 `exclude` 命中
+3. 工作区干净：无 tracked 修改、无未忽略的未跟踪文件（ignored 文件**不阻止**，会随目录消失）
+4. 非 detached、非 unborn
+5. 未被 `git worktree lock`、非 prunable
+6. 目录内没有其它已注册 worktree
+7. 无 index 隐藏态（assume-unchanged / skip-worktree / sparse / fsmonitor-valid）
+8. 无 submodule/gitlink
+9. 未跨挂载点、路径无 symlink
+10. 闲置 ≥ `worktrees.idleFor`
+11. 发现到执行之间状态未变（`changed_since_scan`）
+12. `remoteProof: true` 时：upstream 可解析到 origin、无传输覆盖、定向 fetch 成功、
+    本地 HEAD 已被远端 tip 包含（ahead=0，允许 behind>0）
+
+`--offline` 禁止任何 fetch，远端证明降级为本地已有的 `refs/remotes/origin/*`；无法
+证明的一律跳过。`--auto`（无人值守）**拒绝** `--offline`。
+
+## 闲置判定
+
+产物用 `idleFor`（默认 30d）：`scan` 里标 `REMOVABLE` 与 `clean` 真正删除是同一个阈值，
+预览即真实执行。worktree 用独立的 `worktrees.idleFor`（默认 45d），比产物更保守——
+删整棵目录比删 `dist/` 影响大。
+
+活动时间统一为：
+
+```
+lastActivity = max(.git/index mtime, .git/logs/HEAD mtime, .git/HEAD mtime, 最后 commit 时间)
+```
+
+在**任何 Git 进程运行之前**读取。只有看起来 dormant 的项目才跑 `git status`，并把
+dirty/untracked 文件的最新 mtime 并入活动时间——昨天还在改的项目不会被当成 30 天没用。
+边界为 `>=`。
+
+不持久化基线：全机扫描无法为每个陌生仓库预建基线，因此**每次运行都现场重算**，
+`clean` 在锁内重新完整扫描而不是消费旧报告。`git worktree add` 会写 admin 目录的
+`HEAD`/`index`，所以新建 worktree 天然不会被判闲置。
+
+## 删除前复核
+
+每个候选在动手前重新验证：路径仍存在、仍非 symlink、`dev`/`ino`/`size`/`mtime`/`ctime`
+与发现时完全一致、仍被忽略、仍无 tracked 内容、仍无 `.git`、项目 idle 仍达标。任一
+变化 → `changed_since_scan` 跳过，其余项继续。worktree 额外重查注册表与干净状态。
+
+## 回收站与回退
+
+默认 `mode: "trash"`：**一次清理 = 回收站里的一个批次目录**，按时间命名。
+
+```
+~/.local/share/Trash/                       # macOS 是 ~/.Trash
+├── files/gwm-20261127T031502Z-7f3a1c/      # 批次目录（UTC 时间 + 6 位随机）
+│   ├── dist/                               # 条目保持原名，重名加 .2
+│   └── .gwm-batch.json                     # 批次清单：原路径 / 类型 / tier / 体积
+└── info/gwm-20261127T031502Z-7f3a1c.trashinfo
+```
+
+跨设备的条目落在目标挂载点的 `.Trash-<uid>/`，布局相同。批次清单是**回退的唯一依据**，
+所以条目名与原始路径都要经过校验（纯 basename、解析后仍在批次目录内、绝对路径），
+清单或恢复日志损坏、权限不安全、字段越界时整份拒绝，不把无法读取当作空批次。移动前持久写入 `pending` 清单与 intent；校验和记账完成后才标为 `stored`。`pending`/`uncertain` 批次不会自动清理。
+
+```bash
+gwm sweep trash list                            # 批次、时间、体积、原始路径
+gwm sweep trash restore latest --yes            # 整批回退
+gwm sweep trash restore <batch> --item dist     # 单条回退
+gwm sweep trash purge --dry-run                 # 哪些批次已过期
+gwm sweep trash purge --yes                     # 整批清理
+gwm sweep trash unprotect latest --yes          # 放弃一次中断的恢复，解除保护
+```
+
+- **回退不覆盖**：目标已存在时跳过该条并报告（`target_exists`），没有 `--force`。
+  确实要两份并存时用 `--on-conflict suffix`，旧内容还原到
+  `<原名>.restored-<批次后缀>`，新生成的那份原封不动。
+- **worktree 条目**：还原用受支持的命令重新注册（`git worktree add --no-checkout` +
+  `read-tree`），再把存档内容逐文件独占写入；不覆盖已存在的目录，也不改写任何分支。
+  **注册与写入不是原子操作**：失败时保留目标目录、注册、原备份和日志，结果不是成功。
+  原路径、目标/admin 身份、提交、分支模式、源快照全部验证一致才可续跑；出现新内容就暂停。
+  恢复不会自动强制删除半成品。仅换路径不授权 detached：需要分别明确路径和注册模式。
+  清理时还会把原提交打成自包含 bundle（`.gwm-objects/<item>.bundle`）并在空仓校验，
+  所以分支删除并 GC 之后仍可按原提交 detached 恢复（需要显式选择，会先导入对象）。
+- **执行流程**：先给整体计划（可恢复/需确认/不可恢复），确认后才写入；`--yes` 跳过询问，
+  READY 项恢复、需要决策的项按安全默认跳过。确认之后会重取锁并**重新规划**，计划变了就
+  要求重来，不会拿旧计划执行。
+- **中断可续跑**：CLI 预检读取真实 journal；可信目标可在 `--yes` 下续跑，补齐缺失节点，
+  完整且与原快照一致的文件保留。部分文件内容不同、未知新增内容或身份缺失时拒绝自动认领。
+  EOF 或选择停止时，未开始项保持不动；执行前新增冲突会重新询问。
+- **成功也保留备份**：完整校验并持久提交后报告 `restored`、`backupReleased:false`，原 payload、
+  admin 与对象存档保留至批次保留期清理。重跑同一 committed 条目只验证并返回幂等结果。
+- **输出契约**：`--json` 全程单份结果，包括全部跳过；部分、取消、中断为非零退出码。
+  只读预检不写 journal、不取落盘锁，也不创建对象校验目录。
+- **恢复保护**：有未完成恢复的批次不参与过期清理（`--batch` 也绕不过）；跳过的批次会给一个
+  保留期缓冲。确实要放弃时用 `gwm sweep trash unprotect <batch> --yes` 显式解除。
+- **过期清理按批次**：`trash.retention`（默认 15d）到期后**整批**删除，不按单条。
+  每次真正执行的 `clean`（`--yes` 或 `--auto`）都会顺带做一次过期检查，**与本轮是否删了东西无关**；
+  `--dry-run` 完全不碰磁盘。报告里会显示本轮清掉几个批次。
+  清理先把批次目录改名成 `.purging-<id>` 再递归删；改名是原子的，**递归删除不是**：
+  中途失败会留下半删目录，改回名字也救不回已删内容。残留 `.purging-*`、未知 payload 或损坏
+  清单由 `trash list`/`purge` 报告并保留，不仅凭名字自动重试删除；需要人工检查真实内容。
+  哈希、私有权限、目录 fsync 不提供跨 Git/文件系统事务或真实断电保证。
+- 跨设备的 `.Trash-<uid>` 也参与清理（按 root 反查挂载点回收站），不再只清家目录。
+
+## 状态与日志
+
+`~/.gwm-sweep-<host hash>/`：
+
+- `state.json`：上次运行结果（含 `removedWorktrees`）、失败计数、冷却截止时间。
+  **只用于审计与冷却，从不参与删除资格判定。**
+- `actions.log`：JSONL，每次删除前后各一行（`attempt` 然后 `done`/`skipped`/`failed`）。
+  worktree 记录带 `action: "remove_worktree"`、`branch` 与 `remote` 证明。
+- `cron.log`：cron 的 stdout/stderr。
+- `restore/<batchId>/`：guard、journal 和保留的验证现场；显式 unprotect 标记 abandoned，保留历史审计。
+- `.gwm-object-validation/`：清理前对象验证现场；放在批次外，未知文件不自动删除。当前需人工确认后管理。
+
+当前快照检查以 Linux 挂载信息为边界；未知平台、嵌套 mount、硬链接和无法安全验证的 filter/LFS、partial/sparse
+配置拒绝自动回收/恢复。预算耗尽同样拒绝，不把不完整快照标为完整。
+
+并发：单一机器级锁，后到者 `RESOURCE_BUSY` 并退出 0。连续失败后 24h 冷却期内
+`--auto` 跳过。
+
+## 跳过理由（稳定取值）
+
+产物：`no_activity`、`clock_invalid`、`not_idle`、`tracked_content`、`not_ignored`、
+`contains_git_checkout`、`symlink_boundary`、`mount_boundary`、`nested_worktree`、
+`changed_since_scan`、`trash_unavailable`、`permission_denied`、`scope_incomplete`、
+`excluded`、`tier_disabled`、`bare_repository`、`submodule`、`unreadable`。
+
+worktree：`not_a_worktree`、`worktrees_disabled`、`orphan_repository`、`dirty`、
+`detached_head`、`locked`、`prunable`、`nested_worktree`、`index_hidden_state`、
+`submodule`、`symlink_boundary`、`mount_boundary`、`no_activity`、`clock_invalid`、
+`not_idle`、`unsupported_upstream`、`git_transport_unverifiable`、`remote_missing`、
+`remote_unverified`、`unpushed_commits`、`changed_since_scan`、`trash_unavailable`。
+
+`disposition: "partial"` 表示范围不完整（权限、预算耗尽、缺失 root）或有删除失败，
+此时所有原本可回收的项目降级为 `REVIEW`，退出码 1。
+
+## 安全规则
+
+1. 扫描只读：`scan` 不写盘、不改 Git 索引、不联网（所有 Git 调用带
+   `--no-optional-locks` 与 `GIT_OPTIONAL_LOCKS=0`）、不跟随 symlink。
+2. **唯一的联网例外**：`clean --worktrees` 且 `remoteProof: true` 时，会对 origin
+   定向 fetch **一个**分支（禁 tags/submodule/maintenance，不写 `FETCH_HEAD`）。
+   存在 `url.*.insteadOf` 或 `remote.*.uploadpack` 等覆盖时拒绝执行。
+3. `clean` 默认 dry-run，`--yes` 才执行。
+4. 产物默认进回收站；跨设备且无 `.Trash-<uid>` 时跳过，不降级为永久删除。
+5. worktree 整棵删除默认走 `git worktree remove`（不带 `--force`），refs 与对象保留。
+6. 不确定一律 `REVIEW`，永不 `REMOVABLE`。
+7. `--auto` 与 `install-cron` 都要求配置 `allowUnattended: true`；整棵 worktree 回收
+   还要求 `worktrees.enabled: true`。两者都不能靠命令行绕过。
+8. 单次删除不是事务：失败项如实报告，不回滚已成功项，不递归 `rm` 兜底。
+9. 回退同样不覆盖：目标存在就跳过，批次清单被篡改的条目一律拒绝。

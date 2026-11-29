@@ -1,0 +1,20 @@
+{
+  // 职责：Node 向共享库配置，负责生成 .d.ts / .d.ts.map
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    // 允许被根 solution-style references 引用并参与增量构建
+    "composite": true,
+    // 库产物由消费者的打包器消费，保持 ESNext + bundler 与 app-node / app-vue 对齐
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "lib": ["ES2023"],
+    "types": ["node"],
+    // 只产出类型声明，不直接 emit JS
+    "declaration": true,
+    "declarationMap": true,
+    "emitDeclarationOnly": true,
+    "noEmit": false
+  }
+}
