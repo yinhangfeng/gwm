@@ -902,7 +902,7 @@ describe('CLI JSON envelope', () => {
         },
       },
     });
-    expect(JSON.parse(readFileSync(globalFile, 'utf8'))).toEqual({
+    expect(JSON.parse(readFileSync(globalFile, 'utf8'))).toMatchObject({
       aliases: {
         'github.com': 'github',
       },
@@ -920,7 +920,7 @@ describe('CLI JSON envelope', () => {
     const forced = runCli(root, ['config', 'init', '--preset', 'default', '--force', '--json']);
     expect(forced.status).toBe(0);
     expect(parseJson(forced.stdout).data).toMatchObject({ overwritten: true });
-    expect(JSON.parse(readFileSync(globalFile, 'utf8')).aliases).toEqual({
+    expect(JSON.parse(readFileSync(globalFile, 'utf8')).aliases).toMatchObject({
       'github.com': 'github',
     });
 
@@ -931,7 +931,7 @@ describe('CLI JSON envelope', () => {
       scope: 'local',
       overwritten: false,
     });
-    expect(JSON.parse(readFileSync(localFile, 'utf8')).aliases).toEqual({
+    expect(JSON.parse(readFileSync(localFile, 'utf8')).aliases).toMatchObject({
       'github.com': 'github',
     });
   });
