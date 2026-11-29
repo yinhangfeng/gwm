@@ -1,0 +1,25 @@
+{
+  // 职责：仓库内 Vite / Vitest / Playwright 等工具配置文件的统一类型检查入口
+  "extends": "./tsconfig/tsconfig.base.json",
+  "compilerOptions": {
+    // 允许被根 solution-style references 引用并参与增量构建
+    "composite": true,
+    // 这些配置文件最终由 Vite / Vitest 等工具消费，保持 ESNext + bundler 更贴近现状
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "lib": ["ES2023"],
+    "types": ["node"],
+    // tooling 只做类型检查，不通过 tsc 产出 JS
+    "noEmit": true
+  },
+  "include": [
+    "**/vite.config.ts",
+    "**/vitest.config.ts",
+    "**/vitest.setup.ts",
+    "**/playwright.config.ts"
+  ],
+  "exclude": ["node_modules", "**/dist/**"]
+}

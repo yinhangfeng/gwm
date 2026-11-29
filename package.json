@@ -1,0 +1,47 @@
+{
+  "name": "gwm",
+  "private": true,
+  "description": "Git Workspace Manager monorepo",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r --stream run build",
+    "check": "pnpm run lint && pnpm run format:check && pnpm run typecheck && pnpm run test",
+    "clean": "pnpm -r exec rm -rf dist node_modules/.vite",
+    "clean:all": "pnpm -r exec rm -rf dist node_modules && rm -rf node_modules",
+    "dev:gwm": "tsx packages/gwm/src/cli.ts",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "install:gwm": "pnpm --filter @vuact/gwm run build && npm install -g --install-links \"$PWD/packages/gwm\" && npx --yes skills add \"$PWD/packages/gwm/skill\" -g -a '*' -y",
+    "link:gwm:dev": "mkdir -p \"$HOME/.local/bin\" && ln -sf \"$PWD/packages/gwm/dev-bin/gwm-src.mjs\" \"$HOME/.local/bin/gwm\" && chmod +x \"$HOME/.local/bin/gwm\" && npx --yes skills add \"$PWD/packages/gwm/skill\" -g -a '*' -y",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "prepare": "husky",
+    "release": "node tools/release.mjs",
+    "release:beta": "node tools/release.mjs beta",
+    "verify:release-tag": "node tools/verify-release-tag.mjs",
+    "test:release": "vitest run test/tools/release-core.test.ts",
+    "test": "vitest run --passWithNoTests",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest",
+    "typecheck": "tsc --build",
+    "typecheck:watch": "tsc --build --watch"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.2.4",
+    "@commitlint/config-conventional": "^21.2.4",
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.1",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.2",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "tsx": "^4.23.15",
+    "typescript": "catalog:",
+    "vitest": "^5.1.1"
+  },
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=12.23.0"
+  },
+  "packageManager": "pnpm@12.23.0"
+}

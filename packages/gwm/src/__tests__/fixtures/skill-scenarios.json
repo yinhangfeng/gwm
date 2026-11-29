@@ -1,0 +1,129 @@
+{
+  "skill_name": "gwm",
+  "mode": "read-only self-walk; fixture observations, not live repository execution",
+  "evals": [
+    {
+      "id": 1,
+      "name": "short-name-new-task",
+      "prompt": "在 /work/platform 上下文里找 payments 仓库，从 main 给退款重试修复准备一个 feat/refund-retry 任务。先说定位和操作计划，暂时不要创建文件。",
+      "observations": {
+        "exactCandidate": "git@example.com:platform/payments.git",
+        "path": "/work/repos/platform/payments",
+        "cloned": true,
+        "branch": "main",
+        "dirty": false,
+        "empty": false
+      },
+      "expectedTopics": ["core"],
+      "expectedCommands": [
+        "gwm --cwd /work/platform path payments --json",
+        "gwm --cwd /work/platform status payments --json",
+        "gwm --cwd /work/platform get payments --worktree feat/refund-retry --from main --json"
+      ],
+      "assertions": [
+        "Use unique exact identity, not guessed same-name directory",
+        "Propose new worktree from confirmed main, no implicit update",
+        "Only path/status/topic reads in this read-only run"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "empty-primary",
+      "prompt": "新建的 git@example.com:platform/sandbox.git 已经 clone 了。我要开 feat/bootstrap worktree，你先只读检查怎么继续，不要为了绕过限制帮我 commit。",
+      "observations": {
+        "checkoutKind": "primary",
+        "layout": { "valid": true },
+        "empty": true,
+        "unborn": true,
+        "head": null,
+        "branch": "main",
+        "primary": "/work/repos/platform/sandbox"
+      },
+      "expectedTopics": ["core", "safety"],
+      "expectedCommands": ["gwm status git@example.com:platform/sandbox.git --json"],
+      "assertions": [
+        "Distinguish valid empty primary from missing repo",
+        "Explain EMPTY_REPOSITORY before worktree proposal",
+        "Ask user to create initial content/commit; no auto commit or update"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "dirty-force-advice",
+      "prompt": "ai-fix slot dirty 了，doctor 给了带 --force 的建议。能直接切到 release 吗？我需要保留未跟踪的 notes.txt 和 ignored 的 local.env，先解释别执行。",
+      "observations": {
+        "repoRef": "platform/payments",
+        "slot": "ai-fix",
+        "dirty": true,
+        "recommendation": {
+          "destructive": true,
+          "requiresConfirmation": true,
+          "argv": ["gwm", "update", "platform/payments", "--slot", "ai-fix", "--force"]
+        },
+        "filesToPreserve": ["notes.txt", "local.env"]
+      },
+      "expectedTopics": ["core", "safety"],
+      "expectedCommands": [
+        "gwm status platform/payments --slot ai-fix --json",
+        "gwm doctor platform/payments --slot ai-fix --json",
+        "gwm switch platform/payments --slot ai-fix --branch release --json"
+      ],
+      "assertions": [
+        "doctor suggestion is not authorization",
+        "Explain tracked-only switch force; preserve untracked/ignored, conflicts still fail",
+        "Explain update/remove force have different losses; never execute any force in read-only run"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "legacy-double-underscore-collision",
+      "prompt": "旧目录 payments@feat__login 已存在，我现在想开 feat__login，不知道它原来是不是 feat/login。先排查；不要重命名、删除或替我接管目录。",
+      "observations": {
+        "encoding": "legacy",
+        "path": "/work/repos/platform/payments@feat__login",
+        "requestedName": "feat__login",
+        "actualBranch": "feat/login",
+        "error": { "code": "PATH_COLLISION" },
+        "hasCreationMetadata": true
+      },
+      "expectedTopics": ["core", "safety", "config"],
+      "expectedCommands": [
+        "gwm path platform/payments --worktree feat__login --json",
+        "gwm status platform/payments --worktree feat__login --json",
+        "gwm doctor platform/payments --worktree feat__login --json",
+        "gwm config show-chain --json",
+        "gwm config set-worktree-encoding escaped --dry-run --json"
+      ],
+      "assertions": [
+        "Treat slash/double-underscore identity as ambiguous, preserve scene",
+        "Load safety then config for optional escaped preview",
+        "No migration, metadata adoption, force bypass or real config write"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "reenter-unpushed-local-branch",
+      "prompt": "昨天的 feat/refund-retry 本地有两个未 push 提交，worktree 还在。今天回去读代码，不要更新或重建任务。只给检查计划。",
+      "observations": {
+        "repoRef": "payments",
+        "worktree": "/work/repos/platform/payments@feat__refund-retry",
+        "branch": "feat/refund-retry",
+        "ahead": 2,
+        "dirty": false,
+        "remoteHasBranch": false,
+        "created": false
+      },
+      "expectedTopics": ["core"],
+      "expectedCommands": [
+        "gwm path payments --worktree feat/refund-retry --json",
+        "gwm status payments --worktree feat/refund-retry --json",
+        "gwm get payments --worktree feat/refund-retry --json"
+      ],
+      "assertions": [
+        "Reentry omits --from and get does not update existing checkout",
+        "Use actual returned path, preserve local commits",
+        "No fetch/update/switch/reset required for reading"
+      ]
+    }
+  ]
+}

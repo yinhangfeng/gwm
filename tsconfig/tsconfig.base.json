@@ -1,0 +1,15 @@
+{
+  // 职责：所有项目共享的最小 TypeScript 基线配置，仅承载稳定公共项
+  "compilerOptions": {
+    // 统一启用严格类型检查，避免各子项目行为漂移
+    "strict": true,
+    // 第三方声明库过大，统一跳过可显著降低类型检查成本
+    "skipLibCheck": true,
+    // 统一模块互操作行为，减少 CJS/ESM 混用场景报错
+    "esModuleInterop": true,
+    // 兼容历史 default import 书写习惯
+    "allowSyntheticDefaultImports": true,
+    // 跨平台保持文件名大小写一致
+    "forceConsistentCasingInFileNames": true
+  }
+}

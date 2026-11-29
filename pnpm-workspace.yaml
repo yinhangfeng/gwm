@@ -1,0 +1,9 @@
+packages:
+  - packages/*
+
+# pnpm 12 只允许显式声明需要执行安装脚本的依赖
+allowBuilds:
+  esbuild: true
+
+catalog:
+  typescript: ^7.0.2

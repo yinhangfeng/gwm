@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # PR 上新的 push 取消旧运行；master 上让运行跑完，只让最新的一个排队。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Enable pnpm
+        run: |
+          corepack enable pnpm
+          pnpm --version
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # gwm 的测试会真实 clone / worktree / 建锁，先确认 git 身份可用，
+      # 否则失败信息会淹没在用例里。
+      - name: Configure git identity for tests
+        run: |
+          git config --global user.name "gwm ci"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+
+      - name: Check (lint + format + typecheck + test)
+        run: pnpm check
+
+      - name: Build
+        run: pnpm build

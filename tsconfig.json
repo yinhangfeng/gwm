@@ -1,0 +1,9 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.tooling.json" },
+
+    // 库包
+    { "path": "./packages/gwm" }
+  ]
+}

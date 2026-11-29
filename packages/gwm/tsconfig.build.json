@@ -1,0 +1,12 @@
+{
+  // 职责：实际产出可执行 JS（覆盖 lib-node 的 emitDeclarationOnly）
+  // 源码相对 import 带 .js 后缀，用 nodenext 语义可靠 emit ESM
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "composite": false,
+    "incremental": false,
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "emitDeclarationOnly": false
+  }
+}
