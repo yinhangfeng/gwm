@@ -245,7 +245,8 @@ describe('config init', () => {
         },
       });
       expect(existsSync(file)).toBe(true);
-      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+      // toMatchObject：只要求包含默认项，发行版的 preset 可以追加自己的 host
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
         aliases: {
           'github.com': 'github',
         },
@@ -262,7 +263,7 @@ describe('config init', () => {
       const forced = configInit({ local: true, preset: 'default', force: true }, root);
 
       expect(forced.overwritten).toBe(true);
-      expect(JSON.parse(readFileSync(file, 'utf8')).aliases).toEqual({
+      expect(JSON.parse(readFileSync(file, 'utf8')).aliases).toMatchObject({
         'github.com': 'github',
       });
     } finally {
