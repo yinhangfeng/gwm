@@ -19,11 +19,6 @@ import type { ResolvedSweepConfig, SweepEntryStat, SweepTier } from './sweep-typ
  * 校验，避免"注册表里有、扫描层却永远命中不了"的漂移。
  */
 
-/** `regenerable_expensive`：重建代价高（目前只有 Unity 引擎产物），默认**不**删。 */
-export const SWEEP_EXPENSIVE_ARTIFACTS: readonly string[] = ARTIFACT_REGISTRY.filter(
-  spec => spec.sweepTier === 'regenerable_expensive' && spec.guard === undefined,
-).map(spec => spec.name as string);
-
 /** `regenerable`：构建输出，重建便宜，默认删除。 */
 export const SWEEP_CHEAP_ARTIFACTS: readonly string[] = ARTIFACT_REGISTRY.filter(
   spec => spec.sweepTier === 'regenerable' && spec.guard === undefined,
@@ -44,6 +39,18 @@ export function sweepGuardTier(name: string): SweepTier | undefined {
   return artifactSpec(name)?.sweepTier;
 }
 
+/**
+ * 把扫描层看到的 tier 解析成注册表里的真实档位。
+ *
+ * `sweepArtifactTier()` 对带上下文守卫的名字返回 `'ambiguous'`——那只表示"要先过
+ * 守卫"，**不代表档位**。真实档位始终来自注册表；查不到时按昂贵档 fail-closed。
+ * 扫描层与配置判定都必须走这里，避免两处各写一遍三元表达式而漂移。
+ */
+export function resolveSweepTier(name: string, tier: SweepTier | 'ambiguous'): SweepTier {
+  if (tier !== 'ambiguous') return tier;
+  return sweepGuardTier(name) ?? 'regenerable_expensive';
+}
+
 /** 所有 sweep 认识的产物名对应的 tier；不认识返回 undefined。 */
 export function sweepArtifactTier(name: string): SweepTier | 'ambiguous' | undefined {
   // 精确名字优先（`temp` 与 `Temp` 是两个不同条目）。
@@ -62,19 +69,8 @@ export function sweepArtifactTier(name: string): SweepTier | 'ambiguous' | undef
   return undefined;
 }
 
-/**
- * 该名字在当前启用的 tier 里是否可回收。
- *
- * `'ambiguous'` 只表示"这个名字带上下文守卫"，**不等于昂贵档**：守卫决定的是
- * "这个目录算不算产物"，与重建代价无关。有守卫的名字档位仍由注册表决定，所以
- * 调用方应先用 `sweepGuardTier(name)` 解出真实档位再问这里（见
- * `sweepArtifactEnabled`）。拿不到名字时按昂贵档 fail-closed。
- */
-export function sweepTierEnabled(
-  tier: SweepTier | 'ambiguous',
-  enabled: readonly SweepTier[],
-): boolean {
-  if (tier === 'ambiguous') return enabled.includes('regenerable_expensive');
+/** 该档位在当前启用的 tier 里是否可回收。档位须是 `resolveSweepTier()` 的结果。 */
+export function sweepTierEnabled(tier: SweepTier, enabled: readonly SweepTier[]): boolean {
   return enabled.includes(tier);
 }
 
@@ -92,8 +88,7 @@ export function sweepArtifactEnabled(
 ): boolean {
   if (config.artifacts) return config.artifacts.some(pattern => artifactNameMatches(name, pattern));
   // 守卫名字的真实档位在注册表里，不能因为"带守卫"就默认按昂贵档关闭。
-  const resolved = tier === 'ambiguous' ? (sweepGuardTier(name) ?? 'regenerable_expensive') : tier;
-  return sweepTierEnabled(resolved, config.tiers);
+  return sweepTierEnabled(resolveSweepTier(name, tier), config.tiers);
 }
 
 /**

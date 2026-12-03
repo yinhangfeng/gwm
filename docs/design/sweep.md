@@ -67,7 +67,7 @@ gwm sweep uninstall-cron [--dry-run] [--json]
 **默认 dry-run**，打印计划后退出 0。加 `--yes` 才执行。
 
 - `--older-than`：第二道闸，默认 90d，必须 `>=` 配置的扫描窗口；比较用 `>=`。未知年龄一律不删。
-- `--tier`：可重复，默认仅 `regenerable`（便宜的构建产物）。`regenerable_expensive`（依赖）需显式传入。
+- `--tier`：可重复，默认仅 `regenerable`（重建代价低的产物，含依赖树）。`regenerable_expensive`（重建代价高，目前只有 Unity 引擎产物）需显式传入。
 - `--permanent`：直接删除而非移入回收站。cron 场景需要显式配置。
 - **不复用 `scan` 的报告**：`clean` 自己做一次完整发现与分析，避免陈旧计划。见 §6。
 - `--auto`：隐藏参数，仅供 cron 调用，要求配置里 `allowUnattended: true`，否则拒绝。
@@ -292,8 +292,9 @@ dist  .next  .nuxt  .output  .svelte-kit  .angular  .astro  .docusaurus  storybo
 .turbo  .nx  .parcel-cache  temp  *.tsbuildinfo
 target  zig-out  .zig-cache  .stack-work  dist-newstyle  _build
 __pycache__  .tox  .nox  .mypy_cache  .pytest_cache  .ruff_cache  .hypothesis
-coverage  .coverage  htmlcov  .nyc_output  .eslintcache  .stylelintcache
-.terraform  .expo  .serverless
+coverage  .coverage  coverage.xml  coverage.out  *.coverprofile  htmlcov  .nyc_output
+.eslintcache  .stylelintcache  .terraform  .expo  .serverless
+*.egg-info  .ipynb_checkpoints  zig-cache
 ```
 
 歧义名字（`build`/`bin`/`obj`/`Temp`/`Library`/`Saved`/`DerivedDataCache`）需要同级 marker 守卫才可能是候选；**守卫只决定"算不算产物"，不决定档位**——档位仍看注册表，所以 `build`/`bin`/`obj`/`Temp` 属默认档，只有 Unity 三个需要 opt-in。
@@ -351,7 +352,7 @@ coverage  .coverage  htmlcov  .nyc_output  .eslintcache  .stylelintcache
 每次删除写两条 JSONL：
 
 ```json
-{"ts":"2026-11-25T03:30:12Z","phase":"attempt","path":"/home/me/code/a/node_modules","size":1800000000,"tier":"regenerable_expensive","dev":66305,"ino":123456,"idleDays":467}
+{"ts":"2026-11-25T03:30:12Z","phase":"attempt","path":"/home/me/code/a/node_modules","size":1800000000,"tier":"regenerable","dev":66305,"ino":123456,"idleDays":467}
 {"ts":"2026-11-25T03:30:14Z","phase":"done","path":"...","outcome":"trashed","trashPath":"/home/me/.local/share/Trash/files/node_modules.2"}
 ```
 
@@ -418,7 +419,7 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
           "path": "/home/me/code/augie/node_modules",
           "kind": "node_modules",
           "sizeBytes": 1800000000,
-          "tier": "regenerable_expensive",
+          "tier": "regenerable",
           "status": "REMOVABLE",
           "reason": "git-ignored; project idle 467 days",
           "disposition": "planned | removed | skipped",
@@ -465,8 +466,8 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 ### 执行
 
 - `clean` 不带 `--yes` → 只打印计划，退出 0，磁盘不变（用全量 mtime+hash 快照对比验证）。
-- `--tier regenerable` 时 `node_modules` 保留。
-- `--tier regenerable --tier regenerable_expensive` 时 `node_modules` 被回收。
+- `--tier regenerable` 时 `node_modules` 被回收。
+- 未开启 `regenerable_expensive` 时 Unity 的 `Library` 保留；开启后成为候选。
 - `mode: trash` 时文件出现在 `Trash/files` 且 `Trash/info` 有对应 `.trashinfo`，可从回收站恢复。
 - 跨设备且无 `.Trash-<uid>` → `trash_unavailable`，文件仍在。
 - `mode: permanent` 且未设 `allowUnattended` → `--auto` 拒绝。

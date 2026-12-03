@@ -11,7 +11,6 @@ import {
 import {
   SWEEP_AMBIGUOUS_ARTIFACTS,
   SWEEP_CHEAP_ARTIFACTS,
-  SWEEP_EXPENSIVE_ARTIFACTS,
   sweepArtifactTier,
   sweepContextAllowed,
   sweepGuardTier,
@@ -51,14 +50,10 @@ describe('artifact registry', () => {
     const cheap = ARTIFACT_REGISTRY.filter(
       spec => spec.sweepTier === 'regenerable' && spec.guard === undefined,
     ).map(spec => spec.name);
-    const expensive = ARTIFACT_REGISTRY.filter(
-      spec => spec.sweepTier === 'regenerable_expensive' && spec.guard === undefined,
-    ).map(spec => spec.name);
     const guarded = ARTIFACT_REGISTRY.filter(
       spec => spec.sweepTier !== undefined && spec.guard !== undefined,
     ).map(spec => spec.name);
     expect(SWEEP_CHEAP_ARTIFACTS).toEqual(cheap);
-    expect(SWEEP_EXPENSIVE_ARTIFACTS).toEqual(expensive);
     expect(SWEEP_AMBIGUOUS_ARTIFACTS).toEqual(guarded);
     // 白名单就是"注册表里所有有 tier 的名字"，配置校验直接用它。
     expect(sweepArtifactNames()).toEqual(
@@ -67,11 +62,9 @@ describe('artifact registry', () => {
   });
 
   it('classifies each supported name into exactly one sweep bucket', () => {
-    const buckets = [
-      ...SWEEP_CHEAP_ARTIFACTS,
-      ...SWEEP_EXPENSIVE_ARTIFACTS,
-      ...SWEEP_AMBIGUOUS_ARTIFACTS,
-    ];
+    // 昂贵档目前没有"无守卫"成员（只剩 Unity 三个，都带守卫），
+    // 所以桶只有无守卫的便宜档与全部守卫名字两类。
+    const buckets = [...SWEEP_CHEAP_ARTIFACTS, ...SWEEP_AMBIGUOUS_ARTIFACTS];
     expect(new Set(buckets).size).toBe(buckets.length);
     for (const name of buckets) {
       const sample = name.startsWith('*.') ? `sample${name.slice(1)}` : name;
