@@ -19,7 +19,7 @@ import type { ResolvedSweepConfig, SweepEntryStat, SweepTier } from './sweep-typ
  * 校验，避免"注册表里有、扫描层却永远命中不了"的漂移。
  */
 
-/** `regenerable_expensive`：需要重新下载才能恢复，默认**不**删。 */
+/** `regenerable_expensive`：重建代价高（目前只有 Unity 引擎产物），默认**不**删。 */
 export const SWEEP_EXPENSIVE_ARTIFACTS: readonly string[] = ARTIFACT_REGISTRY.filter(
   spec => spec.sweepTier === 'regenerable_expensive' && spec.guard === undefined,
 ).map(spec => spec.name as string);
@@ -65,8 +65,10 @@ export function sweepArtifactTier(name: string): SweepTier | 'ambiguous' | undef
 /**
  * 该名字在当前启用的 tier 里是否可回收。
  *
- * 歧义名字要求显式开启 `regenerable_expensive`：它们可能是源码目录或发布产物，
- * 需要用户明确表态才纳入。
+ * `'ambiguous'` 只表示"这个名字带上下文守卫"，**不等于昂贵档**：守卫决定的是
+ * "这个目录算不算产物"，与重建代价无关。有守卫的名字档位仍由注册表决定，所以
+ * 调用方应先用 `sweepGuardTier(name)` 解出真实档位再问这里（见
+ * `sweepArtifactEnabled`）。拿不到名字时按昂贵档 fail-closed。
  */
 export function sweepTierEnabled(
   tier: SweepTier | 'ambiguous',
@@ -89,7 +91,9 @@ export function sweepArtifactEnabled(
   config: Pick<ResolvedSweepConfig, 'tiers' | 'artifacts'>,
 ): boolean {
   if (config.artifacts) return config.artifacts.some(pattern => artifactNameMatches(name, pattern));
-  return sweepTierEnabled(tier, config.tiers);
+  // 守卫名字的真实档位在注册表里，不能因为"带守卫"就默认按昂贵档关闭。
+  const resolved = tier === 'ambiguous' ? (sweepGuardTier(name) ?? 'regenerable_expensive') : tier;
+  return sweepTierEnabled(resolved, config.tiers);
 }
 
 /**

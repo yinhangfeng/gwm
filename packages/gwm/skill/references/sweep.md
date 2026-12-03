@@ -122,7 +122,8 @@ cwd 向上发现，cron 的 cwd 与交互式 shell 不同会读到另一份配�
   系统目录、相对路径、互相嵌套；symlink 解析后再判断。
 - `idleFor` 是**唯一**的闲置阈值：`scan` 报可删、`clean` 真删都用它，所以预览与真实执行一致。
 - **产物选择二选一**：`tiers`（分组）与 `artifacts`（精确名单）互斥。`tiers` 默认
-  `["regenerable"]`；`regenerable_expensive`（`node_modules`/`.venv`/`Pods`）需显式开启。
+  `["regenerable"]`，其中包含 `node_modules`/`.venv`/`Pods` 等依赖树；`regenerable_expensive`
+  只装 Unity 的 `Library`/`Saved`/`DerivedDataCache`，需显式开启。
   `artifacts` 只接受注册表里的名字，**允许空数组**——配合 `worktrees.enabled` 就是
   "只回收 worktree，不删产物"。
 - `worktrees.enabled` 默认 `false`；`idleFor` 默认 `45d`，与产物阈值独立（比产物更保守）；

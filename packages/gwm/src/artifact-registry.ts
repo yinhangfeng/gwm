@@ -1,16 +1,27 @@
 /**
  * 产物名字的单一来源（artifact registry）。
  *
- * `gwm sweep` 按"重建成本"把名字分成 `regenerable` / `regenerable_expensive`
- * 两档，并给歧义名字加上下文守卫。名字、匹配类型、tier 与守卫全部集中在这里，
+ * `gwm sweep` 按**重建代价**把名字分成 `regenerable` / `regenerable_expensive`
+ * 两档，并给歧义名字加上文守卫。名字、匹配类型、tier 与守卫全部集中在这里，
  * 扫描层只做派生：名单漂移会让"配置里写了 `node_modules` 却永远扫不到"变成
  * 一个只能靠读代码才能发现的问题。
+ *
+ * 分档判据是"删了之后重建有多贵"，不是"是不是依赖目录"。依赖树
+ * （`node_modules`、`.venv`、`Pods`）与普通构建输出都能在几十秒到几分钟内重建，
+ * 靠闲置门槛与回收站兜底就够了，因此都在 `regenerable`；`regenerable_expensive`
+ * 只留给代价真正高的少数——目前是 Unity 的 `Library`/`Saved`/`DerivedDataCache`
+ * （完整 reimport 是小时级，`Saved` 还存着编辑器状态）。
  *
  * 新增产物名只需改这里；`artifact-registry.test.ts` 会校验两个消费者的派生结果
  * 与注册表一致。
  */
 
-/** sweep 的重建成本分档。 */
+/**
+ * sweep 的重建代价分档。
+ *
+ * - `regenerable`：重建代价低，默认回收。
+ * - `regenerable_expensive`：重建代价高（目前只有 Unity 引擎产物），需显式开启。
+ */
 export type ArtifactTier = 'regenerable' | 'regenerable_expensive';
 
 /** 匹配类型：目录名精确、目录名后缀、单文件。 */
@@ -59,13 +70,13 @@ export const ARTIFACT_REGISTRY: readonly ArtifactSpec[] = [
   {
     name: 'node_modules',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
   },
   { name: 'dist', kind: 'directory', sweepTier: 'regenerable' },
   {
     name: 'build',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
     guard: {
       nextTo: [
         'build.gradle',
@@ -198,12 +209,12 @@ export const ARTIFACT_REGISTRY: readonly ArtifactSpec[] = [
   {
     name: '.venv',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
   },
   {
     name: 'venv',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
   },
   { name: '.tox', kind: 'directory', sweepTier: 'regenerable' },
   { name: '.nox', kind: 'directory', sweepTier: 'regenerable' },
@@ -241,7 +252,7 @@ export const ARTIFACT_REGISTRY: readonly ArtifactSpec[] = [
   {
     name: 'bin',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
     // `bin` 在 Maven 与 .NET 项目里都是构建输出，两种 marker 都要认。
     guard: { nextTo: ['pom.xml', '*.csproj', '*.sln'] },
   },
@@ -270,25 +281,25 @@ export const ARTIFACT_REGISTRY: readonly ArtifactSpec[] = [
   {
     name: '.gradle',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
   },
   // Swift / CocoaPods
   {
     name: 'Pods',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
   },
   // Python（pixi）
   {
     name: '.pixi',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
   },
   // Python venv 的另一种命名
   {
     name: 'env',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
   },
   // Zig
   {
@@ -333,7 +344,7 @@ export const ARTIFACT_REGISTRY: readonly ArtifactSpec[] = [
   {
     name: 'obj',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
     // `obj/` 是 .NET 的中间产物目录；Maven 没有这个概念。
     guard: { nextTo: ['*.csproj', '*.sln'] },
   },
@@ -347,7 +358,7 @@ export const ARTIFACT_REGISTRY: readonly ArtifactSpec[] = [
   {
     name: 'Temp',
     kind: 'directory',
-    sweepTier: 'regenerable_expensive',
+    sweepTier: 'regenerable',
     guard: { nextToDirectory: ['ProjectSettings', 'Assets'] },
   },
   {
