@@ -2377,9 +2377,12 @@ describe('sweep default tier', () => {
     mkdirSync(join(project, 'ProjectSettings'), { recursive: true });
     mkdirSync(join(project, 'Assets'), { recursive: true });
     mkdirSync(join(project, 'Library'), { recursive: true });
+    // `Temp` 同为 Unity 守卫名字，但它只是临时目录，属默认档——两者必须区别对待。
+    mkdirSync(join(project, 'Temp'), { recursive: true });
     execFileSync('git', ['init', '-q'], { cwd: project });
-    writeFileSync(join(project, '.gitignore'), 'Library/\n');
+    writeFileSync(join(project, '.gitignore'), 'Library/\nTemp/\n');
     writeFileSync(join(project, 'Library', 'cache.bin'), Buffer.alloc(2048));
+    writeFileSync(join(project, 'Temp', 'scratch.bin'), Buffer.alloc(1024));
     execFileSync('git', ['add', '-A'], { cwd: project });
     execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
       cwd: project,
@@ -2399,8 +2402,9 @@ describe('sweep default tier', () => {
         .filter(item => item.status === 'REMOVABLE')
         .map(item => item.relativePath);
 
-    expect(removable()).toEqual([]);
-    expect(removable(['regenerable', 'regenerable_expensive'])).toEqual(['Library']);
+    // 默认档：Unity 的 `Temp` 该删，`Library` 不该。
+    expect(removable()).toEqual(['Temp']);
+    expect(removable(['regenerable', 'regenerable_expensive']).sort()).toEqual(['Library', 'Temp']);
   });
 });
 

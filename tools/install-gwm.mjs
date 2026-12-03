@@ -36,14 +36,28 @@ function fail(message) {
   process.exit(1);
 }
 
-/** 跑一条命令；`capture` 时返回 stdout，否则直接透传输出。 */
+/**
+ * 跑一条命令；`capture` 时返回 stdout，否则直接透传输出。
+ *
+ * 失败时转成 `fail()`：`execFileSync` 的原始异常会带一整段 Node 栈，对"装不上"
+ * 这种可预期的失败毫无信息量，真正有用的是哪条命令失败了。
+ */
 function run(file, args, options = {}) {
-  const output = execFileSync(file, args, {
-    cwd: options.cwd ?? ROOT,
-    encoding: 'utf8',
-    stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-  });
-  return options.capture ? output : '';
+  try {
+    const output = execFileSync(file, args, {
+      cwd: options.cwd ?? ROOT,
+      encoding: 'utf8',
+      stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    });
+    return options.capture ? output : '';
+  } catch (error) {
+    const command = [file, ...args].join(' ');
+    const detail =
+      options.capture && error && typeof error === 'object' && 'stderr' in error
+        ? String(error.stderr).trim()
+        : '';
+    fail(`命令失败：${command}${detail ? `\n${detail}` : ''}`);
+  }
 }
 
 const manifest = JSON.parse(readFileSync(join(PKG_DIR, 'package.json'), 'utf8'));
