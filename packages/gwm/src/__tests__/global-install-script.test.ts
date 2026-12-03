@@ -11,9 +11,10 @@ describe('gwm 根脚本', () => {
     };
 
     expect(manifest.scripts['link:gwm']).toBeUndefined();
-    expect(manifest.scripts['install:gwm']).toBe(
-      'pnpm --filter @vuact/gwm run build && npm install -g --install-links "$PWD/packages/gwm" && npx --yes skills add "$PWD/packages/gwm/skill" -g -a \'*\' -y',
-    );
+    // 安装走独立脚本：构建不按包名过滤（改名后会静默跳过），`--active` 能装到
+    // `which gwm` 实际解析的那份安装，而不是 PATH 里可能被压住的全局前缀。
+    expect(manifest.scripts['install:gwm']).toBe('node tools/install-gwm.mjs');
+    expect(manifest.scripts['install:gwm:active']).toBe('node tools/install-gwm.mjs --active');
     expect(manifest.scripts['dev:gwm']).toBe('tsx packages/gwm/src/cli.ts');
     expect(manifest.scripts['link:gwm:dev']).toBe(
       'mkdir -p "$HOME/.local/bin" && ln -sf "$PWD/packages/gwm/dev-bin/gwm-src.mjs" "$HOME/.local/bin/gwm" && chmod +x "$HOME/.local/bin/gwm" && npx --yes skills add "$PWD/packages/gwm/skill" -g -a \'*\' -y',
