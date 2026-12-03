@@ -307,13 +307,20 @@ export interface SweepProjectReport {
 
 /** 发现阶段的范围问题，会让整体 `partial`。 */
 export interface SweepScopeIssue {
+  /**
+   * 出问题的具体路径。
+   *
+   * 预算类问题（`time_limit` / `entry_limit`）这里是**遍历中断的那个目录**，
+   * 不是 root：只有它下面的子树才可能还有没枚举到的仓库。`unreadable` 等
+   * 子树级问题同样指向具体目录。
+   */
   path: string;
   reason: string;
   message: string;
   /**
    * 该问题所属的 root。
    *
-   * 降级必须按 root 归属进行：一个 root 超时不该让其它 185 个 root 的候选
+   * 降级范围必须按 root 归属收敛：一个 root 超时不该让其它 185 个 root 的候选
    * 全部变成 REVIEW。实测家目录 186 个 root 时，`oneteam_workspaces` 单个
    * 撞 60 秒上限导致 108 个项目被全局降级、全机一个候选都扫不出来。
    */

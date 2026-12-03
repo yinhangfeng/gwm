@@ -5,9 +5,9 @@
  * 避免用陈旧计划执行删除。
  */
 import { lstatSync, readdirSync, type Dirent } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { GwmError } from './errors.js';
-import { ScanBudget, InspectionError, mountPoints } from './manifest.js';
+import { ScanBudget, InspectionError, isWithin, mountPoints } from './manifest.js';
 import {
   sweepArtifactTier,
   sweepContextAllowed,
@@ -134,37 +134,13 @@ export function sweepScan(input: SweepScanInput): SweepReport {
 
   projects.sort((a, b) => (a.path < b.path ? -1 : 1));
 
-  // 降级按 **root 归属** 进行，不是全局。
-  //
-  // 机器级扫描跨越整个 `$HOME`（实测 186 个 root / 26 万目录）。任何"整机一票
-  // 否决"的规则都会让 cron 在真实机器上永远不删东西：一个 `chmod 700` 的无关
-  // 目录、一个超时的 root、一个挂载点，都足以让全部候选变成 REVIEW。
-  //
-  // 因此只有**确实会让发现不完整**的问题才降级，且只降级它所属 root 下的项目：
-  // - `time_limit` / `entry_limit`：该 root 没扫完，其下的项目不可信。
-  // - `missingRoots`：root 不存在，其下的项目本来就没扫到。
-  // - `unreadable` / `permission_denied` / `mount_boundary` / `bare_repository`：
-  //   只影响那棵子树，不降级任何项目。
-  const NON_BLOCKING = new Set([
-    'unreadable',
-    'permission_denied',
-    'mount_boundary',
-    'bare_repository',
-    'path_encoding_uncertain',
-  ]);
-  const blockedRoots = new Set<string>();
-  for (const item of scopeIssues) {
-    if (NON_BLOCKING.has(item.reason)) continue;
-    if (item.root) blockedRoots.add(item.root);
-  }
-  for (const missing of discovery.missingRoots) blockedRoots.add(missing);
+  const blocks = sweepScopeBlocks(scopeIssues, discovery.missingRoots);
 
   // 项目归属：取能包含它的最长 root 前缀。
   const rootOf = (projectPath: string): string | undefined => {
     let best: string | undefined;
     for (const root of input.config.roots) {
-      const rel = relative(root, projectPath);
-      if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) continue;
+      if (!isWithin(root, projectPath)) continue;
       if (!best || root.length > best.length) best = root;
     }
     return best;
@@ -173,7 +149,7 @@ export function sweepScan(input: SweepScanInput): SweepReport {
   for (const project of projects) {
     if (project.status !== 'REMOVABLE') continue;
     const root = rootOf(project.path);
-    if (root === undefined || !blockedRoots.has(root)) continue;
+    if (root === undefined || !sweepProjectBlocked(project.path, root, blocks)) continue;
     project.status = 'REVIEW';
     project.reason = 'scope_incomplete';
     project.skipReason = 'scope_incomplete';
@@ -183,8 +159,9 @@ export function sweepScan(input: SweepScanInput): SweepReport {
     }
   }
 
-  // 只有"存在被阻塞的 root"才算整体 partial；纯子树级问题不影响 disposition。
-  const partial = blockedRoots.size > 0;
+  // 预算耗尽仍然让整份报告 `partial`：这个 root 确实没扫完，事实要如实上报。
+  // 它只影响健康信号（`install-cron` 自检、cron 退出码），不影响已扫过部分的资格。
+  const partial = blocks.rootWide.size > 0 || blocks.budgetRoots.size > 0;
 
   const candidates = projects.flatMap(project =>
     project.artifacts.filter(artifact => artifact.status === 'REMOVABLE'),
@@ -230,6 +207,78 @@ export function sweepScan(input: SweepScanInput): SweepReport {
       missingRoots: discovery.missingRoots,
     },
   };
+}
+
+/**
+ * 范围问题造成的阻塞面。
+ *
+ * 降级按 **root 归属** 进行，不是全局。机器级扫描跨越整个 `$HOME`（实测 186 个
+ * root / 26 万目录），任何"整机一票否决"的规则都会让 cron 在真实机器上永远不删
+ * 东西：一个 `chmod 700` 的无关目录、一个超时的 root、一个挂载点，都足以让全部
+ * 候选变成 REVIEW。
+ *
+ * 因此只有**确实会让发现不完整**的问题才降级，且降级范围按问题类型区分：
+ * - `time_limit` / `entry_limit`：只降级**包含中断点**的项目（中断点自身若是项目，
+ *   就是它；嵌套仓库场景下还包括它的祖先项目）。预算截断的是"发现覆盖"（还有
+ *   目录没枚举），不是已发现项目的可信度——每个项目的产物门禁（正向
+ *   `git check-ignore`、无 tracked 内容、无嵌套 `.git`）都是逐项独立验证的，截断
+ *   只会漏候选，不会多删。真正不确定的只有中断点所在的那棵子树：它下面可能还有
+ *   没枚举到的嵌套仓库。
+ * - `missingRoots`：root 不存在，其下的项目本来就没扫到。
+ * - 其它（`scan_failed` 等）：定位不到中断点，保守降级整个 root。
+ * - `unreadable` / `permission_denied` / `mount_boundary` / `bare_repository`：
+ *   只影响那棵子树，不降级任何项目。
+ */
+export interface SweepScopeBlocks {
+  /** 定位不到中断点的问题：整个 root 下的项目都不可信。 */
+  rootWide: Set<string>;
+  /** 撞预算的 root。只用于 `disposition`，不决定降级范围。 */
+  budgetRoots: Set<string>;
+  /** 遍历中断的目录：只有包含它的项目才降级。 */
+  budgetPaths: string[];
+}
+
+const NON_BLOCKING_SCOPE_REASONS = new Set([
+  'unreadable',
+  'permission_denied',
+  'mount_boundary',
+  'bare_repository',
+  'path_encoding_uncertain',
+]);
+
+const BUDGET_SCOPE_REASONS = new Set(['time_limit', 'entry_limit']);
+
+export function sweepScopeBlocks(
+  scopeIssues: readonly SweepScopeIssue[],
+  missingRoots: readonly string[],
+): SweepScopeBlocks {
+  const blocks: SweepScopeBlocks = {
+    rootWide: new Set<string>(),
+    budgetRoots: new Set<string>(),
+    budgetPaths: [],
+  };
+  for (const item of scopeIssues) {
+    if (NON_BLOCKING_SCOPE_REASONS.has(item.reason)) continue;
+    if (BUDGET_SCOPE_REASONS.has(item.reason)) {
+      if (item.root) blocks.budgetRoots.add(item.root);
+      blocks.budgetPaths.push(item.path);
+      continue;
+    }
+    if (item.root) blocks.rootWide.add(item.root);
+  }
+  for (const missing of missingRoots) blocks.rootWide.add(missing);
+  return blocks;
+}
+
+/** 该项目是否应因范围问题降级为 `REVIEW`。 */
+export function sweepProjectBlocked(
+  projectPath: string,
+  root: string,
+  blocks: SweepScopeBlocks,
+): boolean {
+  if (blocks.rootWide.has(root)) return true;
+  if (!blocks.budgetRoots.has(root)) return false;
+  return blocks.budgetPaths.some(path => isWithin(projectPath, path));
 }
 
 function safeMountPoints(input: SweepScanInput): string[] | undefined {

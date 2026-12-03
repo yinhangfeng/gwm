@@ -2288,6 +2288,154 @@ describe('sweep scope degradation', () => {
   });
 });
 
+describe('sweep partial root', () => {
+  /** 一个带 `dist` 的闲置仓库：造出确定的可回收候选。 */
+  function makeIdleRepo(path: string, extraIgnored: string[] = []): void {
+    mkdirSync(join(path, 'dist'), { recursive: true });
+    for (const name of extraIgnored) mkdirSync(join(path, name), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: path });
+    writeFileSync(
+      join(path, '.gitignore'),
+      ['dist/', ...extraIgnored.map(n => `${n}/`)].join('\n'),
+    );
+    writeFileSync(join(path, 'dist', 'o.js'), 'g\n');
+    for (const name of extraIgnored) writeFileSync(join(path, name, 'x.txt'), 'x\n');
+    execFileSync('git', ['add', '-A'], { cwd: path });
+    execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: path,
+    });
+    backdateRepo(path);
+  }
+
+  it('records the directory where the walk stopped, not just the root', async () => {
+    const { discoverSweepRepositories } = await import('../sweep-discovery.js');
+    const dir = tempRoot();
+    makeIdleRepo(join(dir, 'a', 'repoA'));
+    makeIdleRepo(join(dir, 'b', 'repoB'));
+
+    const result = discoverSweepRepositories(
+      resolveSweepConfig({
+        version: 2,
+        roots: [dir],
+        idleFor: '30d',
+        limits: { maxEntries: 4, maxMsPerRoot: 60_000 },
+      }),
+      {},
+    );
+    const budgetIssue = result.issues.find(
+      item => item.reason === 'entry_limit' || item.reason === 'time_limit',
+    );
+    expect(budgetIssue).toBeDefined();
+    // root 归属仍然是 root（disposition 要如实标 partial），但中断点必须是
+    // 真正停下的那个目录：只有它下面的子树才可能还有没枚举到的仓库。
+    expect(budgetIssue?.root).toBe(dir);
+    expect(budgetIssue?.path).not.toBe(dir);
+    expect(budgetIssue?.path.startsWith(`${dir}/`)).toBe(true);
+  });
+
+  it('keeps candidates that were fully scanned before the budget ran out', async () => {
+    const { sweepScan } = await import('../sweep-scan.js');
+    const dir = tempRoot();
+    makeIdleRepo(join(dir, 'a', 'repoA'));
+    makeIdleRepo(join(dir, 'b', 'repoB'));
+
+    const report = sweepScan({
+      config: resolveSweepConfig({
+        version: 2,
+        roots: [dir],
+        idleFor: '30d',
+        limits: { maxEntries: 4, maxMsPerRoot: 60_000 },
+      }),
+    });
+    // 报告仍然如实标 partial：这个 root 确实没扫完。
+    expect(report.disposition).toBe('partial');
+    // 但已经完整扫过的项目不该被连坐——它的产物门禁是逐项独立验证的。
+    expect(report.projects.map(item => item.status)).toEqual(['REMOVABLE']);
+    expect(report.summary.candidates).toBe(1);
+  });
+
+  it('treats time_limit and entry_limit identically', async () => {
+    const { sweepScopeBlocks, sweepProjectBlocked } = await import('../sweep-scan.js');
+    // 两个 reason 走同一条降级路径；预算耗尽的两种触发方式不该有不同语义。
+    for (const reason of ['time_limit', 'entry_limit']) {
+      const blocks = sweepScopeBlocks(
+        [{ path: '/r/proj/a', reason, message: 'x', root: '/r' }],
+        [],
+      );
+      expect(blocks.budgetRoots.has('/r')).toBe(true);
+      expect(blocks.budgetPaths).toEqual(['/r/proj/a']);
+      // 包含中断点的项目降级……
+      expect(sweepProjectBlocked('/r/proj', '/r', blocks)).toBe(true);
+      // ……兄弟项目不降级……
+      expect(sweepProjectBlocked('/r/other', '/r', blocks)).toBe(false);
+      // ……其它 root 完全不受影响。
+      expect(sweepProjectBlocked('/s/proj', '/s', blocks)).toBe(false);
+    }
+  });
+
+  it('downgrades ancestors of the interruption point but not siblings', async () => {
+    const { sweepScopeBlocks, sweepProjectBlocked } = await import('../sweep-scan.js');
+    // 嵌套仓库：中断点在 inner 里，outer 的子树同样没枚举完，所以两者都降级。
+    const blocks = sweepScopeBlocks(
+      [{ path: '/r/outer/inner', reason: 'entry_limit', message: 'x', root: '/r' }],
+      [],
+    );
+    expect(sweepProjectBlocked('/r/outer', '/r', blocks)).toBe(true);
+    expect(sweepProjectBlocked('/r/outer/inner', '/r', blocks)).toBe(true);
+    expect(sweepProjectBlocked('/r/outer2', '/r', blocks)).toBe(false);
+  });
+
+  it('treats a directory literally named `..name` as inside its parent', async () => {
+    const { sweepScopeBlocks, sweepProjectBlocked } = await import('../sweep-scan.js');
+    // 前缀判断的经典坑：`..cache` 以 `..` 开头，但它仍是 proj 的子目录。
+    const blocks = sweepScopeBlocks(
+      [{ path: '/r/proj/..cache', reason: 'entry_limit', message: 'x', root: '/r' }],
+      [],
+    );
+    expect(sweepProjectBlocked('/r/proj', '/r', blocks)).toBe(true);
+  });
+
+  it('still blocks the whole root when the interruption point is unknown', async () => {
+    const { sweepScopeBlocks, sweepProjectBlocked } = await import('../sweep-scan.js');
+    // 定位不到中断点（意外异常）时无法收窄，保守降级整个 root。
+    const blocks = sweepScopeBlocks(
+      [{ path: '/r', reason: 'scan_failed', message: 'x', root: '/r' }],
+      [],
+    );
+    expect(sweepProjectBlocked('/r/anything', '/r', blocks)).toBe(true);
+  });
+
+  it('ignores subtree-level issues', async () => {
+    const { sweepScopeBlocks, sweepProjectBlocked } = await import('../sweep-scan.js');
+    for (const reason of ['permission_denied', 'unreadable', 'mount_boundary']) {
+      const blocks = sweepScopeBlocks([{ path: '/r/x', reason, message: 'x', root: '/r' }], []);
+      expect(sweepProjectBlocked('/r/x', '/r', blocks)).toBe(false);
+    }
+  });
+
+  it('still blocks the project whose own subtree was cut off', async () => {
+    const { sweepScan } = await import('../sweep-scan.js');
+    const dir = tempRoot();
+    const proj = join(dir, 'proj');
+    makeIdleRepo(proj, ['sub']);
+
+    const report = sweepScan({
+      config: resolveSweepConfig({
+        version: 2,
+        roots: [dir],
+        idleFor: '30d',
+        limits: { maxEntries: 2, maxMsPerRoot: 60_000 },
+      }),
+    });
+    // 中断发生在 proj 自己的子树里：它下面可能还有没枚举到的嵌套仓库，
+    // 所以这个项目必须保守地留在 REVIEW。
+    expect(report.disposition).toBe('partial');
+    expect(report.projects).toHaveLength(1);
+    expect(report.projects[0]?.status).toBe('REVIEW');
+    expect(report.projects[0]?.skipReason).toBe('scope_incomplete');
+  });
+});
+
 describe('sweep exclude applies to artifacts', () => {
   it('honours exclude for artifact names, not just projects', async () => {
     const { sweepScan } = await import('../sweep-scan.js');

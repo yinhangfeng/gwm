@@ -471,6 +471,7 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 - 跨设备且无 `.Trash-<uid>` → `trash_unavailable`，文件仍在。
 - `mode: permanent` 且未设 `allowUnattended` → `--auto` 拒绝。
 - 部分失败 → `disposition: "partial"`，退出码 1，其余项照常完成。
+- root 撞预算（`entry_limit` / `time_limit`）→ `disposition: "partial"`，但只把**中断点所在**的项目降级为 `scope_incomplete`；此前已完整扫过的项目仍是 `REMOVABLE`，可以被清理。
 
 ### 并发与调度
 
@@ -490,7 +491,7 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 
 ## 10. 性能预算
 
-- 每个 root 独立的条目与时间预算（默认 20 万条目 / 5 分钟），单 root 超预算只让该 root `partial`，不影响其它 root。
+- 每个 root 独立的条目与时间预算（默认 300 万条目 / 5 分钟，上限 500 万条目 / 20 分钟），单 root 超预算只让该 root `partial`，不影响其它 root。降级范围再收窄一层：只有**包含中断点**的项目（含其祖先项目）变成 `scope_incomplete`——预算截断的是发现覆盖（还有目录没枚举），不是已发现项目的可信度，所以扫过的部分照常可清理。
 - 每个仓库独立的 Git 调用预算，避免一个巨大 monorepo 吃光全局额度。
 - `git status` 只对"看起来 dormant"的项目跑。
 - 体积统计用 `du` 语义的分配大小，硬链接去重域按文件系统划分。
