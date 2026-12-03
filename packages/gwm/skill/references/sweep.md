@@ -300,7 +300,8 @@ worktree：`not_a_worktree`、`worktrees_disabled`、`orphan_repository`、`dirt
 `remote_unverified`、`unpushed_commits`、`changed_since_scan`、`trash_unavailable`。
 
 `disposition: "partial"` 表示范围不完整（权限、预算耗尽、缺失 root）或有删除失败，
-此时所有原本可回收的项目降级为 `REVIEW`，退出码 1。
+退出码 1。预算耗尽（`time_limit` / `entry_limit`）只降级**包含中断点**的项目，已经完整
+扫过的项目照常可回收；其它范围问题才降级整个 root。
 
 ## 安全规则
 

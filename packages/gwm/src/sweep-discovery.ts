@@ -335,6 +335,17 @@ export function classifyCheckout(
 }
 
 /**
+ * 一次 root 遍历的可变状态。
+ *
+ * 预算耗尽靠抛异常中止遍历，而异常本身不携带"停在哪"的信息。用这个出参把中断
+ * 目录带回调用方，`scopeIssue.path` 才能指向真正没枚举完的子树，而不是整个 root。
+ */
+interface SweepWalkState {
+  /** 当前正在处理的目录；遍历抛错时它就是中断点。 */
+  stoppedAt: string;
+}
+
+/**
  * 在 roots 下发现所有 Git checkout。
  *
  * 一个 root 的问题（权限、预算耗尽、symlink 边界）只让该 root 标 `partial`，
@@ -393,12 +404,16 @@ export function discoverSweepRepositories(
       maxEntriesLimit: SWEEP_HARD_MAX_ENTRIES,
       maxMsLimit: SWEEP_HARD_MAX_MS,
     });
+    // 记录遍历真正停下的目录。预算耗尽时只有它的子树还有没枚举到的仓库，
+    // 把整份降级摊到整个 root 会连坐已经完整扫过的项目——那些项目的产物门禁
+    // 是逐项独立验证的，截断只会漏候选，不会多删。
+    const walkState: SweepWalkState = { stoppedAt: root };
     try {
-      walkRoot(root, config, rootBudget, register, issues);
+      walkRoot(root, config, rootBudget, register, issues, walkState);
     } catch (cause) {
       issues.push(
         issue(
-          root,
+          walkState.stoppedAt,
           cause instanceof InspectionError ? cause.reason : 'scan_failed',
           // 附上实际消耗，便于判断是"目录太多"还是"预算太小"。
           `${cause instanceof Error ? cause.message : String(cause)} (entries=${rootBudget.count}/${rootBudget.maxEntries}, ms=${Math.round(rootBudget.clock() - rootBudget.started)}/${rootBudget.maxMs})`,
@@ -414,6 +429,7 @@ export function discoverSweepRepositories(
     rootBudget: ScanBudget,
     onCheckout: typeof register,
     onIssue: SweepScopeIssue[],
+    state: SweepWalkState,
   ): void {
     // 挂载点集合预先规范化一次。原实现在**每个访问目录**上对 41 个挂载点各调
     // 两次 `resolve`（`some` 内部反复求值），真实工作区 18 万目录 ≈ 1470 万次
@@ -434,6 +450,8 @@ export function discoverSweepRepositories(
 
     while (stack.length) {
       const { path, depth, checkoutDepth } = stack.pop()!;
+      // 先记账再检查：预算在这里抛错时，真正没枚举完的是这个目录的子树。
+      state.stoppedAt = path;
       // 排除名单在**入栈时**已经过滤过，这里再确认一次：被排除的目录不消耗预算。
       // 否则 `.agent_context`、`.cursor`、`.multica` 这类每个 workdir 都有的隐藏
       // 目录会白吃预算——实测一个 840 仓库的 root 因此撞上 100 万条目上限。

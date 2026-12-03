@@ -317,7 +317,16 @@ export function renderSweepReport(report: SweepReport): string {
   if (incomplete > 0)
     lines.push(`  其中 ${incomplete} 项体积为下界（测量预算内未数完）；实际可回收空间不小于此值。`);
   if (report.disposition === 'partial') {
-    lines.push('范围不完整：结果可能遗漏，相关项目已降级为 REVIEW。');
+    // 降级范围已收窄到"包含中断点的项目"，预算场景可能一个都没降级（中断点落在
+    // 尚未枚举出项目的容器目录里）。报数字而不是断言"已降级"，避免文案失真。
+    const downgraded = report.projects.filter(
+      item => item.skipReason === 'scope_incomplete',
+    ).length;
+    lines.push(
+      downgraded > 0
+        ? `范围不完整：结果可能遗漏，${downgraded} 个项目已降级为 REVIEW。`
+        : '范围不完整：结果可能遗漏（没有项目受影响，只是覆盖面不全）。',
+    );
     for (const issue of report.scopeIssues.slice(0, 10))
       lines.push(`  ! ${issue.path}: ${issue.reason} — ${issue.message}`);
   }

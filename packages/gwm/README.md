@@ -162,6 +162,9 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
 - **候选门禁**：名字命中 -> tier/名单 -> 上下文守卫 -> 非 symlink -> `git check-ignore`
   正向命中 -> 无 tracked 内容 -> 目录内无 `.git` -> 体积。任一不通过即 `REVIEW` 并附
   固定 `skipReason`。
+- **预算截断只影响中断点**：root 撞 `limits`（条目或时间）时整体报 `partial`，但降级
+  只落在中断点所在的那个项目上；此前已完整扫过的项目照常进候选——产物门禁是逐项独立
+  验证的，截断只会漏候选，不会多删。
 - **整棵 worktree 回收**需 `worktrees.enabled: true`；授权后 `scan`/`clean` 都自动包含
   worktree，`--worktrees` 只用于未授权时预览。默认 `git worktree remove`（保留 branch ref 与 Git 对象，恢复用
   `gwm get <repo> --worktree <branch>`），`mode: "trash"` 则移入回收站后 prune 注册。
