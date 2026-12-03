@@ -21,7 +21,7 @@ pnpm link:gwm:dev
 pnpm install:gwm
 ```
 
-后两个脚本会用 `npx --yes skills add` 把随包的 AI skill 注册到本地 agent（不需要预先全局安装 `skills`）。
+`install:gwm` 安装到 Node 全局前缀，默认会用 `npx --yes skills add` 把随包的 AI skill 注册到本地 agent（不需要预先全局安装 `skills`）；加 `--no-skill` 可跳过，`--dry-run` 只打印计划。`link:gwm:dev` 同样会注册 skill。
 
 ## 测试
 

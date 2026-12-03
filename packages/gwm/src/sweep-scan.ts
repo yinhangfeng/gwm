@@ -13,7 +13,7 @@ import {
   sweepContextAllowed,
   sweepDirectoryName,
   sweepEntryStat,
-  sweepGuardTier,
+  resolveSweepTier,
   sweepIgnoredSubset,
   sweepInspectArtifact,
   sweepArtifactEnabled,
@@ -473,11 +473,7 @@ function collectArtifacts(
           // marker 在 `app/` 里，用项目根判断会让仓库根的 `package.json`
           // 误放行 `app/build`（里面可能是 Rust 源码）。
           if (tier === 'ambiguous' && !sweepContextAllowed(name, path)) continue;
-          named.push({
-            path: child,
-            name,
-            tier: tier === 'ambiguous' ? (sweepGuardTier(name) ?? 'regenerable_expensive') : tier,
-          });
+          named.push({ path: child, name, tier: resolveSweepTier(name, tier) });
           // 产物目录内部不再继续找：嵌套产物折叠到外层。
           continue;
         }

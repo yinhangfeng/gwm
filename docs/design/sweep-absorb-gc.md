@@ -19,7 +19,8 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
 
 - 一个清理入口（sweep）、一套 consent（`allowUnattended` + `worktrees.enabled`）、一套状态与报告。
 - 消除"同一批目录被两套相反默认策略覆盖"：gc 默认删 `node_modules`（14d、永久 `rm`），
-  sweep 默认不删（`regenerable_expensive`、90d、回收站）。
+  sweep 早期默认不删（当时 `node_modules` 在 `regenerable_expensive`、90d、回收站）；
+  该差异已收敛——`node_modules` 现在属默认回收档，两者都删，差别只在回收站与阈值。
 
 ### 非目标
 

@@ -2341,6 +2341,34 @@ describe('sweep default tier', () => {
     expect(build?.status).toBe('REMOVABLE');
   });
 
+  it('reclaims .NET bin and obj under the default tier', async () => {
+    const { sweepScan } = await import('../sweep-scan.js');
+    const dir = tempRoot();
+    const project = join(dir, 'app');
+    // .NET 布局：`bin`/`obj` 是歧义名字，同级要有 `*.csproj` 才认作产物。
+    mkdirSync(join(project, 'bin'), { recursive: true });
+    mkdirSync(join(project, 'obj'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    writeFileSync(join(project, '.gitignore'), 'bin/\nobj/\n');
+    writeFileSync(join(project, 'App.csproj'), '<Project/>\n');
+    writeFileSync(join(project, 'bin', 'App.dll'), Buffer.alloc(1024));
+    writeFileSync(join(project, 'obj', 'App.obj'), Buffer.alloc(1024));
+    execFileSync('git', ['add', '-A'], { cwd: project });
+    execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: project,
+    });
+    backdateRepo(project);
+
+    const removable = sweepScan({
+      config: resolveSweepConfig({ version: 2, roots: [dir], idleFor: '30d' }),
+    })
+      .projects.flatMap(item => item.artifacts)
+      .filter(item => item.status === 'REMOVABLE')
+      .map(item => item.relativePath)
+      .sort();
+    expect(removable).toEqual(['bin', 'obj']);
+  });
+
   it('leaves the Unity engine artifacts to an explicit opt-in', async () => {
     const { sweepScan } = await import('../sweep-scan.js');
     const dir = tempRoot();
