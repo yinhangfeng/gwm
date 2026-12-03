@@ -156,8 +156,9 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
   并把 dirty/untracked 文件的最新 mtime 并入。不持久化基线——全机扫描无法为每个陌生
   仓库预建基线。产物用 `idleFor`（30d，预览与执行同一阈值）；worktree 用独立的
   `worktrees.idleFor`（45d，比产物更保守）。
-- **tier 分档**：`regenerable`（构建输出，默认删）与 `regenerable_expensive`
-  （`node_modules`/`.venv`/`Pods` 等需重新下载，默认不删）。歧义名字（`build`/`bin`/
+- **tier 分档**：`regenerable`（重建代价低，默认删——包含 `dist` 等构建输出与
+  `node_modules`/`.venv`/`Pods` 等依赖树）与 `regenerable_expensive`（重建代价高，
+  需显式开启——目前只有 Unity 的 `Library`/`Saved`/`DerivedDataCache`）。歧义名字（`build`/`bin`/
   `obj`/`Library`/`Temp`/`Saved`）需要同级 marker 守卫才可能是候选。`vendor` 不支持。
 - **候选门禁**：名字命中 -> tier/名单 -> 上下文守卫 -> 非 symlink -> `git check-ignore`
   正向命中 -> 无 tracked 内容 -> 目录内无 `.git` -> 体积。任一不通过即 `REVIEW` 并附

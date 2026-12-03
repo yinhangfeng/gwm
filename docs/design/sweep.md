@@ -274,29 +274,29 @@ REMOVABLE  12.3 KB  11d  task
 
 ### 5.4 tier 与产物集
 
-复用 `gc-policy.ts` 的 `GC_SUPPORTED_ARTIFACTS` 与三类匹配函数，但**不引入机器级缓存**（`~/.npm`、`pnpm store`、`~/.cache/*`、Docker、AI 模型、Xcode）。新增一张 tier 映射：
+复用 `gc-policy.ts` 的 `GC_SUPPORTED_ARTIFACTS` 与三类匹配函数，但**不引入机器级缓存**（`~/.npm`、`pnpm store`、`~/.cache/*`、Docker、AI 模型、Xcode）。新增一张 tier 映射。
 
-`regenerable_expensive`（要重新下载，默认不删）：
+分档判据是**删了之后重建有多贵**，不是"是不是依赖目录"：依赖树与普通构建输出都能在几十秒到几分钟内重建，靠闲置门槛与回收站兜底就够，所以都在 `regenerable`。
 
-```
-node_modules  .venv  venv  env  Pods  .pixi  .gradle  .cargo-target
-```
-
-`regenerable`（构建输出，重建便宜，默认删）：
+`regenerable_expensive`（重建代价高，需显式开启）：
 
 ```
-dist  .next  .nuxt  .output  .svelte-kit  .angular  .astro
-.docusaurus  storybook-static  cdk.out
-.turbo  .nx  .parcel-cache
-target  zig-out  .stack-work  dist-newstyle  _build
-__pycache__  .tox  .nox  .mypy_cache  .pytest_cache  .ruff_cache
+Library  Saved  DerivedDataCache          # Unity：完整 reimport 是小时级，Saved 还存着编辑器状态
 ```
 
-支持但默认关闭（需显式 `--tier` 或配置启用）：
+`regenerable`（默认删）：
 
 ```
-build  bin  obj  Library  Temp  Saved  .terraform  vendor  coverage
+node_modules  .venv  venv  env  .pixi  .gradle  Pods
+dist  .next  .nuxt  .output  .svelte-kit  .angular  .astro  .docusaurus  storybook-static  cdk.out
+.turbo  .nx  .parcel-cache  temp  *.tsbuildinfo
+target  zig-out  .zig-cache  .stack-work  dist-newstyle  _build
+__pycache__  .tox  .nox  .mypy_cache  .pytest_cache  .ruff_cache  .hypothesis
+coverage  .coverage  htmlcov  .nyc_output  .eslintcache  .stylelintcache
+.terraform  .expo  .serverless
 ```
+
+歧义名字（`build`/`bin`/`obj`/`Temp`/`Library`/`Saved`/`DerivedDataCache`）需要同级 marker 守卫才可能是候选；**守卫只决定"算不算产物"，不决定档位**——档位仍看注册表，所以 `build`/`bin`/`obj`/`Temp` 属默认档，只有 Unity 三个需要 opt-in。
 
 `vendor` 保持 `gwm gc` 的结论：名字在 Go/PHP/Ruby 都常见且常承载有意提交的依赖，**不进入支持集**，配置写它会报 `CONFIG_INVALID`。
 
@@ -538,7 +538,7 @@ gwm 属第三类。选 `sweep` 而非：
 
 ## 13. 待确认
 
-1. **默认 tier**。当前草案是"cron 默认只删 `regenerable`，`node_modules` 需显式开启"。但 `node_modules` 才是空间大头。是否让 `install-cron` 强制询问一次并记住选择？
+1. ~~**默认 tier**~~。**已定**：`node_modules` 等依赖树移入默认档，`regenerable_expensive` 只保留 Unity 三个真正昂贵的名字。理由是分档判据应为"重建代价"而非"是否依赖目录"，而依赖树在闲置门槛 + 回收站之下已足够安全。
 2. **`mode` 默认值**。当前草案是 `trash`。回收站会占双倍空间直到过期，`trashRetention` 默认 30d 是否合适？还是 cron 场景默认 `permanent` + 只靠日志审计？
 3. **`roots` 的典型值**。是否需要一个 `gwm sweep roots --suggest` 从现有 `.gwm-config.json` 的 `cloneDir` 反推建议值（不自动写入）？
 4. **macOS 支持**。当前草案先做 Linux（freedesktop Trash + crontab）。macOS 需要 `~/.Trash` + `launchd`，是否同批做？

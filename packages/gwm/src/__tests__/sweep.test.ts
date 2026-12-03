@@ -610,7 +610,7 @@ describe('sweep artifact gates', () => {
     expect(dist?.status).toBe('REVIEW');
     expect(dist?.skipReason).toBe('not_ignored');
     expect(modules?.status).toBe('REMOVABLE');
-    expect(modules?.tier).toBe('regenerable_expensive');
+    expect(modules?.tier).toBe('regenerable');
   });
 
   it('refuses an artifact folder that contains a nested git checkout', async () => {
@@ -648,7 +648,7 @@ describe('sweep artifact gates', () => {
     expect(modules?.skipReason).toBe('contains_git_checkout');
   });
 
-  it('only removes the cheap tier by default', async () => {
+  it('removes dependency trees together with build output by default', async () => {
     const { sweepScan } = await import('../sweep-scan.js');
     const { resolveSweepConfig: resolve } = await import('../sweep-config.js');
     const dir = tempRoot();
@@ -676,8 +676,10 @@ describe('sweep artifact gates', () => {
     });
     const removable = sweepScan({ config: cheapOnly })
       .projects[0]?.artifacts.filter(item => item.status === 'REMOVABLE')
-      .map(item => item.relativePath);
-    expect(removable).toEqual(['dist']);
+      .map(item => item.relativePath)
+      .sort();
+    // node_modules 是空间大头，默认档必须覆盖它；只有 Unity 那类真贵的才需要 opt-in。
+    expect(removable).toEqual(['dist', 'node_modules']);
   });
 });
 
@@ -1580,7 +1582,7 @@ describe('sweep execution disclosure', () => {
     const config = resolveSweepConfig({
       version: 2,
       roots: [dir],
-      tiers: ['regenerable_expensive'],
+      tiers: ['regenerable'],
       idleFor: '45d',
     });
     const notice = buildSweepRiskNotice(config);
@@ -2007,7 +2009,7 @@ describe('sweep security regressions', () => {
         version: 2,
         roots: [dir],
         idleFor: '1ms',
-        tiers: ['regenerable_expensive'],
+        tiers: ['regenerable'],
       }),
     });
     const artifacts = report.projects[0]?.artifacts ?? [];
@@ -2121,7 +2123,7 @@ describe('sweep artifact attribution', () => {
         version: 2,
         roots: [dir],
         idleFor: '30d',
-        tiers: ['regenerable_expensive'],
+        tiers: ['regenerable'],
       }),
     });
     const parentReport = report.projects.find(item => item.path === parent);
@@ -2167,7 +2169,7 @@ describe('sweep artifact attribution', () => {
         version: 2,
         roots: [dir],
         idleFor: '30d',
-        tiers: ['regenerable_expensive'],
+        tiers: ['regenerable'],
       }),
     });
     const primaryReport = report.projects.find(item => item.path === repo);
@@ -2261,7 +2263,7 @@ describe('sweep scope degradation', () => {
           version: 2,
           roots: [dir],
           idleFor: '30d',
-          tiers: ['regenerable_expensive'],
+          tiers: ['regenerable'],
         }),
       });
       // 单个目录读不了只影响那棵子树，不该让整机发现被判为不完整。
@@ -2285,6 +2287,92 @@ describe('sweep scope degradation', () => {
     });
     expect(report.disposition).toBe('complete');
     expect(report.bareRepositories).toContain(bare);
+  });
+});
+
+describe('sweep default tier', () => {
+  it('reclaims node_modules without asking for the expensive tier', async () => {
+    const { sweepScan } = await import('../sweep-scan.js');
+    const dir = tempRoot();
+    const project = join(dir, 'proj');
+    mkdirSync(join(project, 'node_modules', 'x'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(project, 'node_modules', 'x', 'a.bin'), Buffer.alloc(2048));
+    execFileSync('git', ['add', '-A'], { cwd: project });
+    execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: project,
+    });
+    backdateRepo(project);
+
+    // 不写 tiers，走默认配置：node_modules 是空间大头，默认就该被回收。
+    const report = sweepScan({
+      config: resolveSweepConfig({ version: 2, roots: [dir], idleFor: '30d' }),
+    });
+    const modules = report.projects[0]?.artifacts.find(
+      item => item.relativePath === 'node_modules',
+    );
+    expect(modules?.status).toBe('REMOVABLE');
+    expect(modules?.tier).toBe('regenerable');
+  });
+
+  it('reclaims guarded build output under the default tier', async () => {
+    const { sweepScan } = await import('../sweep-scan.js');
+    const dir = tempRoot();
+    const project = join(dir, 'proj');
+    // `build` 是歧义名字：同级有 package.json 才认作构建产物。
+    mkdirSync(join(project, 'build'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    writeFileSync(join(project, '.gitignore'), 'build/\n');
+    writeFileSync(join(project, 'package.json'), '{"name":"x"}\n');
+    writeFileSync(join(project, 'build', 'o.js'), 'x\n');
+    execFileSync('git', ['add', '-A'], { cwd: project });
+    execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: project,
+    });
+    backdateRepo(project);
+
+    // 守卫只决定"这个目录算不算产物"，不该顺带要求开启昂贵档——
+    // 有守卫的名字档位由注册表决定，`build` 现在是默认档。
+    const report = sweepScan({
+      config: resolveSweepConfig({ version: 2, roots: [dir], idleFor: '30d' }),
+    });
+    const build = report.projects[0]?.artifacts.find(item => item.relativePath === 'build');
+    expect(build?.status).toBe('REMOVABLE');
+  });
+
+  it('leaves the Unity engine artifacts to an explicit opt-in', async () => {
+    const { sweepScan } = await import('../sweep-scan.js');
+    const dir = tempRoot();
+    const project = join(dir, 'game');
+    // Unity 项目布局：ProjectSettings + Assets 是守卫要求的 marker。
+    mkdirSync(join(project, 'ProjectSettings'), { recursive: true });
+    mkdirSync(join(project, 'Assets'), { recursive: true });
+    mkdirSync(join(project, 'Library'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    writeFileSync(join(project, '.gitignore'), 'Library/\n');
+    writeFileSync(join(project, 'Library', 'cache.bin'), Buffer.alloc(2048));
+    execFileSync('git', ['add', '-A'], { cwd: project });
+    execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: project,
+    });
+    backdateRepo(project);
+
+    const removable = (tiers?: ('regenerable' | 'regenerable_expensive')[]): string[] =>
+      sweepScan({
+        config: resolveSweepConfig({
+          version: 2,
+          roots: [dir],
+          idleFor: '30d',
+          ...(tiers ? { tiers } : {}),
+        }),
+      })
+        .projects.flatMap(item => item.artifacts)
+        .filter(item => item.status === 'REMOVABLE')
+        .map(item => item.relativePath);
+
+    expect(removable()).toEqual([]);
+    expect(removable(['regenerable', 'regenerable_expensive'])).toEqual(['Library']);
   });
 });
 
@@ -2603,7 +2691,7 @@ describe('sweep delete', () => {
       version: 2,
       roots: [dir],
       idleFor: '30d',
-      tiers: ['regenerable_expensive'],
+      tiers: ['regenerable'],
       mode: 'trash',
     });
     const candidates = sweepScan({ config }).projects.flatMap(p =>
@@ -2678,7 +2766,7 @@ describe('sweep delete', () => {
       version: 2,
       roots: [dir],
       idleFor: '30d',
-      tiers: ['regenerable_expensive'],
+      tiers: ['regenerable'],
     });
     // 在产物**根目录**放一个文件并重新扫描，让根元组包含它。
     writeFileSync(join(artifact, 'root-level.bin'), Buffer.alloc(64));
@@ -2714,7 +2802,7 @@ describe('sweep delete', () => {
       version: 2,
       roots: [dir],
       idleFor: '30d',
-      tiers: ['regenerable_expensive'],
+      tiers: ['regenerable'],
       mode: 'permanent',
     });
     const candidates = sweepScan({ config }).projects.flatMap(p =>
@@ -2740,7 +2828,7 @@ describe('sweep delete', () => {
       version: 2,
       roots: [dir],
       idleFor: '30d',
-      tiers: ['regenerable_expensive'],
+      tiers: ['regenerable'],
     });
     const candidates = sweepScan({ config }).projects.flatMap(p =>
       p.artifacts.filter(a => a.status === 'REMOVABLE'),
@@ -2766,7 +2854,7 @@ describe('sweep delete', () => {
       version: 2,
       roots: [dir],
       idleFor: '30d',
-      tiers: ['regenerable_expensive'],
+      tiers: ['regenerable'],
     });
     const candidates = sweepScan({ config }).projects.flatMap(p =>
       p.artifacts.filter(a => a.status === 'REMOVABLE'),

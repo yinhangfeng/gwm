@@ -5,7 +5,7 @@
  * 见 docs/superpowers/specs/2026-11-25-gwm-sweep-machine-design.md。
  */
 
-/** 产物分档：`regenerable` 重建便宜，`regenerable_expensive` 需要重新下载。 */
+/** 产物分档：`regenerable` 重建代价低（默认回收），`regenerable_expensive` 重建代价高（需显式开启）。 */
 export type SweepTier = 'regenerable' | 'regenerable_expensive';
 
 /** 项目与产物的安全标签。`ORPHAN` 表示父仓库已不可定位。 */

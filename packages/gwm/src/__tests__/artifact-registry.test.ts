@@ -14,6 +14,7 @@ import {
   SWEEP_EXPENSIVE_ARTIFACTS,
   sweepArtifactTier,
   sweepContextAllowed,
+  sweepGuardTier,
   sweepTierEnabled,
 } from '../sweep-candidates.js';
 
@@ -107,7 +108,8 @@ describe('artifact registry', () => {
     // `temp`（通用临时目录）与 `Temp`（Unity）是不同条目，不能互相覆盖。
     expect(artifactSpec('temp')?.sweepTier).toBe('regenerable');
     expect(artifactSpec('temp')?.guard).toBeUndefined();
-    expect(artifactSpec('Temp')?.sweepTier).toBe('regenerable_expensive');
+    // 两者现在同为默认回收档，但仍靠守卫区分：`Temp` 只在 Unity 项目里才算产物。
+    expect(artifactSpec('Temp')?.sweepTier).toBe('regenerable');
     expect(artifactSpec('Temp')?.guard).toBeDefined();
   });
 
@@ -119,10 +121,38 @@ describe('artifact registry', () => {
     expect(sweepContextAllowed('build', '/tmp/definitely-no-markers')).toBe(false);
   });
 
-  it('requires the expensive tier for guarded names', () => {
-    for (const name of SWEEP_AMBIGUOUS_ARTIFACTS) {
-      expect(sweepTierEnabled(sweepArtifactTier(name)!, ['regenerable'])).toBe(false);
-      expect(sweepTierEnabled(sweepArtifactTier(name)!, ['regenerable_expensive'])).toBe(true);
+  it('keeps only the Unity engine artifacts in the expensive tier', () => {
+    // 档位的判据是「删了之后重建有多贵」，不是「是不是依赖目录」。
+    // 依赖目录（node_modules/.venv/Pods…）与普通构建输出都能在几十秒到几分钟内
+    // 重建，靠 idle 门槛与回收站兜底就够了；只有 Unity 的 Library/DerivedDataCache
+    // 要完整 reimport（小时级）、Saved 还存着编辑器状态，才配得上"昂贵"。
+    const expensive = ARTIFACT_REGISTRY.filter(
+      spec => spec.sweepTier === 'regenerable_expensive',
+    ).map(spec => spec.name as string);
+    expect(expensive.sort()).toEqual(['DerivedDataCache', 'Library', 'Saved']);
+  });
+
+  it('reclaims dependency trees under the default tier', () => {
+    // 默认档必须覆盖依赖目录：它们才是空间大头，之前默认关掉等于把最大收益锁死。
+    for (const name of ['node_modules', '.venv', 'venv', 'env', '.pixi', '.gradle', 'Pods']) {
+      expect(sweepArtifactTier(name), name).toBe('regenerable');
+      expect(sweepTierEnabled(sweepArtifactTier(name)!, ['regenerable']), name).toBe(true);
+    }
+    // 有守卫的名字由注册表决定档位（sweepArtifactTier 对它们返回 'ambiguous'）。
+    for (const name of ['build', 'bin', 'obj', 'Temp']) {
+      expect(sweepGuardTier(name), name).toBe('regenerable');
+      expect(sweepTierEnabled(sweepGuardTier(name)!, ['regenerable']), name).toBe(true);
+    }
+  });
+
+  it('still requires an explicit opt-in for the Unity artifacts', () => {
+    for (const name of ['Library', 'Saved', 'DerivedDataCache']) {
+      expect(sweepGuardTier(name), name).toBe('regenerable_expensive');
+      expect(sweepTierEnabled(sweepGuardTier(name)!, ['regenerable']), name).toBe(false);
+      expect(
+        sweepTierEnabled(sweepGuardTier(name)!, ['regenerable', 'regenerable_expensive']),
+        name,
+      ).toBe(true);
     }
   });
 });
