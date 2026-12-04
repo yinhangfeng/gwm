@@ -261,7 +261,7 @@ export function installSweepSystemdTimer(options: {
   if (!sweepSystemdAvailable())
     throw new GwmError(
       'INVALID_ARGUMENT',
-      '用户级 systemd 不可用（systemctl --user 无法连接）；请改用 gwm sweep install-cron，或启用 lingering：loginctl enable-linger <user>',
+      '用户级 systemd 不可用（systemctl --user 无法连接）；请改用 gwm sweep schedule --backend crontab，或启用 lingering：loginctl enable-linger <user>',
       { unitDir: dir },
     );
 

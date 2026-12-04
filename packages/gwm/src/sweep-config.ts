@@ -460,9 +460,11 @@ export function resolveSweepConfig(input: SweepConfigFile, filePath?: string): R
   const artifacts = input.artifacts === undefined ? undefined : parseArtifacts(input.artifacts);
   const worktrees = parseWorktrees(input.worktrees);
   const mode = parseMode(input.mode);
-  const allowUnattended = input.allowUnattended ?? false;
-  if (typeof allowUnattended !== 'boolean')
-    configError('sweep.allowUnattended 必须是布尔值', { allowUnattended });
+  // 兼容已有配置，但自动运行不再额外要求授权字段。
+  if (input.allowUnattended !== undefined && typeof input.allowUnattended !== 'boolean')
+    configError('旧字段 sweep.allowUnattended 必须是布尔值', {
+      allowUnattended: input.allowUnattended,
+    });
 
   const maxDepth = parsePositiveInt(input.maxDepth, 'maxDepth', SWEEP_DEFAULT_MAX_DEPTH);
   const artifactDepth = parseNonNegativeInt(
@@ -519,7 +521,6 @@ export function resolveSweepConfig(input: SweepConfigFile, filePath?: string): R
     artifacts,
     worktrees,
     mode,
-    allowUnattended,
     exclude: parseExclude(input.exclude),
     maxDepth,
     artifactDepth,
@@ -570,8 +571,7 @@ export function loadSweepConfigFile(filePath = sweepConfigPath()): ResolvedSweep
 /**
  * 原子写入 sweep 配置。
  *
- * 先完整校验再落盘：一个写坏的机器级配置会让 cron 每晚 `CONFIG_INVALID`，
- * 而 `enable` / `disable` 正是为了"让定时任务按预期工作"，不能自己制造这种失败。
+ * 先完整校验再落盘，避免写坏配置导致手动清理与定时任务均无法运行。
  * symlink 拒写，与 `.gwm-config.json` 的写入规则一致。
  */
 export function writeSweepConfigFile(filePath: string, config: SweepConfigFile): void {

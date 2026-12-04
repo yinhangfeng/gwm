@@ -160,7 +160,7 @@ export function sweepScan(input: SweepScanInput): SweepReport {
   }
 
   // 预算耗尽仍然让整份报告 `partial`：这个 root 确实没扫完，事实要如实上报。
-  // 它只影响健康信号（`install-cron` 自检、cron 退出码），不影响已扫过部分的资格。
+  // 它只影响健康信号（`schedule` 自检、cron 退出码），不影响已扫过部分的资格。
   const partial = blocks.rootWide.size > 0 || blocks.budgetRoots.size > 0;
 
   const candidates = projects.flatMap(project =>

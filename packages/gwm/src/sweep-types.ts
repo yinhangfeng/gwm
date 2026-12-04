@@ -69,6 +69,7 @@ export interface SweepConfigFile {
   /** 回收站保留策略。 */
   trash?: SweepTrashConfigFile;
   mode?: string;
+  /** @deprecated 仅兼容旧配置；定时清理由 schedule/unschedule 管理，此字段不再生效。 */
   allowUnattended?: boolean;
   exclude?: string[];
   maxDepth?: number;
@@ -138,7 +139,6 @@ export interface ResolvedSweepConfig {
   /** 整棵 linked worktree 回收策略。 */
   worktrees: ResolvedSweepWorktrees;
   mode: SweepMode;
-  allowUnattended: boolean;
   exclude: string[];
   maxDepth: number;
   /** 产物遍历的嵌套深度（见 `SweepConfigFile.artifactDepth`）。 */
