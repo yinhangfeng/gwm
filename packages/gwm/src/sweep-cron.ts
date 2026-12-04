@@ -32,7 +32,7 @@ export interface SweepCronPlan {
  * 读取当前 crontab。
  *
  * **只有"确实没有 crontab"才返回空串**；其它任何失败（权限不足、spool 不可读、
- * 二进制异常）都必须抛错。把错误当成空 crontab 会让 `install-cron` 生成"只有
+ * 二进制异常）都必须抛错。把错误当成空 crontab 会让 `schedule` 生成"只有
  * 新条目"的内容并覆盖，一次瞬时故障就清空用户全部定时任务，而 crontab 没有备份。
  */
 export function readCrontab(): string {
@@ -130,7 +130,7 @@ export function resolveGwmBinary(): { command: string[]; binDir: string } {
  * 生成 cron 条目。
  *
  * 命令用绝对路径调用 gwm，并把日志追加到状态目录的 `cron.log`。
- * `--auto` 是隐藏参数：它要求配置里 `allowUnattended: true`。
+ * `--auto` 是隐藏的定时运行模式，保留失败冷却，不额外要求授权开关。
  */
 /**
  * 拒绝会破坏调度器文件结构的字符。

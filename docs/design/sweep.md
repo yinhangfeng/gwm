@@ -1,6 +1,8 @@
 # gwm sweep：机器级产物回收（设计草案）
 
-状态：已实现。默认不启用、不执行真实清理；`allowUnattended` 保持 `false` 时 `--auto` 与 `install-cron` 均被拒绝。
+状态：已实现。默认不安装定时任务；手动 `clean` 默认 dry-run，`--yes` 才执行。显式 `schedule` 直接注册并启用每日任务，停止用 `unschedule`。
+
+本文保留早期设计记录；当前产物选择、阈值与 worktree 回收契约见 [sweep 使用指南](../../packages/gwm/skill/references/sweep.md) 和 [吸收 gc 的设计记录](sweep-absorb-gc.md)。下文的调度接口与执行授权已同步为当前契约，其余早期形状不作为操作指南。
 
 ## 1. 目标与非目标
 
@@ -23,9 +25,9 @@
 - 不接管或修改 `.gwm-config.json`，不复用 `gc.auto` 开关。
 - 不监听进程、不做常驻 daemon；只用 cron。
 
-### 与现有 `gwm gc` 的关系
+### 早期与 `gwm gc` 的关系（历史对照）
 
-两者独立，语义正交：
+以下是吸收 gc 之前的对照；`gwm gc` 已移除，不代表当前命令或授权模型：
 
 |          | `gwm gc`                                | `gwm sweep`                    |
 | -------- | --------------------------------------- | ------------------------------ |
@@ -47,8 +49,9 @@ gwm sweep scan    [--root <dir>]... [--days 30] [--all] [--json]
 gwm sweep clean   [--root <dir>]... [--older-than 90d] [--tier <t>]... [--yes] [--permanent] [--json]
 gwm sweep status  [--json]
 gwm sweep log     [--tail 50] [--json]
-gwm sweep install-cron   [--at HH:MM] [--dry-run] [--json]
-gwm sweep uninstall-cron [--dry-run] [--json]
+gwm sweep schedule   [--at HH:MM] [--backend auto|systemd|launchd|crontab]
+                     [--config <file>] [--dry-run] [--no-verify] [--json]
+gwm sweep unschedule [--dry-run] [--json]
 ```
 
 命名理由见 §12。
@@ -70,27 +73,32 @@ gwm sweep uninstall-cron [--dry-run] [--json]
 - `--tier`：可重复，默认仅 `regenerable`（重建代价低的产物，含依赖树）。`regenerable_expensive`（重建代价高，目前只有 Unity 引擎产物）需显式传入。
 - `--permanent`：直接删除而非移入回收站。cron 场景需要显式配置。
 - **不复用 `scan` 的报告**：`clean` 自己做一次完整发现与分析，避免陈旧计划。见 §6。
-- `--auto`：隐藏参数，仅供 cron 调用，要求配置里 `allowUnattended: true`，否则拒绝。
+- `--auto`：保留的隐藏定时运行模式，使用已有机器配置直接执行，不需要 `allowUnattended`；仍受失败冷却与既有 offline 规则约束（拒绝 `--offline`）。整棵 worktree 回收只在 `worktrees.enabled: true` 时纳入。
 
 ### `status`
 
-只读。输出机器配置路径、生效 `roots`、阈值、tier、模式、上次运行结果、冷却状态、crontab 条目是否存在。不做任何扫描。
+只读。输出机器配置路径、生效 `roots`、阈值、tier、模式、上次运行结果、冷却状态，以及 systemd / launchd / crontab 的调度状态。不做任何扫描。
 
 ### `log`
 
 读追加式动作日志（§7）。`--tail N` 默认 50。
 
-### `install-cron` / `uninstall-cron`
+### `schedule` / `unschedule`
 
-写/删带 marker 的 crontab 行。沿用工作区 [`scripts/install-sync-cron.sh`](../../../../../scripts/install-sync-cron.sh) 的范式：
+`schedule` 显式命令直接注册并启用每日任务：无需 `--yes`、无交互确认、无需预先启用授权。
 
-- marker 行唯一标识，重跑原地替换而非追加。
-- 从当前 shell 推导 `node` 与 `gwm` 的绝对路径写进 `PATH=`，因为 cron 环境够不到 nvm 的 transient runtime。
-- 优先取 gwm 同目录的 `node`。
-- `--dry-run` 只打印不改。
-- 默认时间 `03:30` 本地时区。
+- `--at HH:MM` 默认本地时间 `03:30`。
+- `--backend auto|systemd|launchd|crontab` 默认 `auto`：macOS 选 launchd，Linux 优先 systemd user timer，不可用时回退 crontab。
+- `--config` 固定已有机器配置文件；该文件必须含显式 roots，调度命令不创建或改写配置。
+- `--dry-run` 只打印计划，不注册、启用或注销任务；`--json` 输出稳定 envelope。
+- 保留安装后只读 `sweep scan --json` 自检与失败回滚；`--no-verify` 可显式跳过自检。
+- `unschedule` 沿用原卸载实现，同时注销 systemd、launchd、crontab 中本工具的任务，保留其它任务。
+- 两个调度命令均保持 `worktrees.enabled` 原值；整棵回收须单独显式配置 `worktrees.enabled: true`。
 
-生成的条目形如：
+crontab 后端仍使用唯一 marker，重跑原地替换而非追加；从当前 shell 推导 `node` 与
+`gwm` 的绝对路径写进 `PATH=`（优先取 gwm 同目录的 `node`），避免 cron 找不到 nvm runtime。
+
+生成的 crontab 条目形如：
 
 ```cron
 # gwm sweep: reclaim idle build artifacts daily at 03:30 Asia/Shanghai.
@@ -109,7 +117,6 @@ gwm sweep uninstall-cron [--dry-run] [--json]
   "olderThan": "90d",
   "tiers": ["regenerable"],
   "mode": "trash",
-  "allowUnattended": true,
   "exclude": [".Trash", "Library", "node_modules"],
   "maxDepth": 16,
   "artifactDepth": 3,
@@ -128,9 +135,9 @@ gwm sweep uninstall-cron [--dry-run] [--json]
 - `scanWindow` / `olderThan` / `trashRetention`：正整数 + `ms|s|m|h|d`，复用 `parseGcDuration`。
 - `olderThan >= scanWindow`，否则报错。
 - `tiers` 只能取 `regenerable` / `regenerable_expensive`；空数组报错。
-- `mode` 只能取 `trash` / `permanent`。`permanent` 必须配合 `allowUnattended: true` 才允许 `--auto`。
+- `mode` 只能取 `trash` / `permanent`。定时执行永久删除仍须显式配置 `mode: "permanent"`，不再附加无人值守授权开关。
 - `exclude`：目录名（任意深度）或相对 root 的路径前缀。内置排除见 §5，不可被配置移除。
-- `allowUnattended` 默认 `false`。`install-cron` 必须显式传 `--yes` 且配置为 `true` 才写 crontab。
+- 旧配置 `allowUnattended` 兼容读取但忽略，不进入生效配置，也不是执行或调度授权开关。
 
 ## 4. 闲置判定
 
@@ -470,16 +477,16 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 - 未开启 `regenerable_expensive` 时 Unity 的 `Library` 保留；开启后成为候选。
 - `mode: trash` 时文件出现在 `Trash/files` 且 `Trash/info` 有对应 `.trashinfo`，可从回收站恢复。
 - 跨设备且无 `.Trash-<uid>` → `trash_unavailable`，文件仍在。
-- `mode: permanent` 且未设 `allowUnattended` → `--auto` 拒绝。
+- 显式配置 `mode: permanent` 后，`--auto` 不因旧授权字段缺省或为 false 而拒绝；其余门禁不变。
 - 部分失败 → `disposition: "partial"`，退出码 1，其余项照常完成。
 - root 撞预算（`entry_limit` / `time_limit`）→ `disposition: "partial"`，但只把**中断点所在**的项目降级为 `scope_incomplete`；此前已完整扫过的项目仍是 `REMOVABLE`，可以被清理。
 
 ### 并发与调度
 
 - 两个 `clean` 并发 → 后到者 `RESOURCE_BUSY`，退出 0，不删任何东西。
-- `install-cron --dry-run` 不改 crontab。
-- `install-cron` 重跑两次 → crontab 中只有一条 marker，不是两条。
-- `uninstall-cron` 后 marker 与命令行都消失，其它 crontab 条目不受影响。
+- `schedule --dry-run` 不改任何调度器或配置；正常 `schedule` 无 `--yes`、无交互确认即可注册并启用。
+- `schedule --backend crontab` 重跑两次 → crontab 中只有一条 marker，不是两条。
+- `unschedule` 后本工具的 systemd、launchd、crontab 注册均被清理，其它任务不受影响；`worktrees.enabled` 原值保留。
 - 失败冷却期内 `--auto` 跳过并记录理由。
 
 ### 配置
@@ -535,9 +542,9 @@ gwm 属第三类。选 `sweep` 而非：
 - `reclaim`：与 `gwm gc` 的 reclaim 词汇重叠，反而更容易混淆。
 - `gc machine`：用户明确排除；且机器级授权与仓库级 `gc.auto` 混在一条命令下会让 consent 语义纠缠。
 
-`sweep` 与 `gc` 在字面和语义上都可区分：`gc` = 配置驱动、仓库级、后台机会式；`sweep` = 机器级、显式 roots、cron 驱动、只删产物。
+早期命名对照中，`gc` = 配置驱动、仓库级、后台机会式；`sweep` = 机器级、显式 roots、cron 驱动、只删产物。该对照早于吸收 gc，不代表当前能力边界。
 
-## 13. 待确认
+## 13. 早期待确认记录（历史）
 
 1. ~~**默认 tier**~~。**已定**：`node_modules` 等依赖树移入默认档，`regenerable_expensive` 只保留 Unity 三个真正昂贵的名字。理由是分档判据应为"重建代价"而非"是否依赖目录"，而依赖树在闲置门槛 + 回收站之下已足够安全。
 2. **`mode` 默认值**。当前草案是 `trash`。回收站会占双倍空间直到过期，`trashRetention` 默认 30d 是否合适？还是 cron 场景默认 `permanent` + 只靠日志审计？

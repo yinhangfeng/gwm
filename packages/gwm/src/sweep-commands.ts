@@ -1,8 +1,8 @@
 /**
  * `gwm sweep` 的 CLI 命令注册。
  *
- * 顶层命令 `sweep`：机器级授权（`allowUnattended` + `worktrees.enabled`）与产物
- * 一条命令下会让 consent 语义纠缠（见设计文档 §12）。
+ * `clean` 默认预览，`--yes` 才执行；`schedule`/`unschedule` 管理周期执行。
+ * 整棵 worktree 回收仍由独立配置 `worktrees.enabled` 决定。
  */
 import { Option, type Command } from 'commander';
 import { readFileSync } from 'node:fs';
@@ -14,10 +14,8 @@ import { sweepArtifactNames } from './artifact-registry.js';
 import {
   SWEEP_DEFAULT_TRASH_RETENTION,
   effectiveSweepConfig,
-  readSweepConfigRaw,
   sweepConfigPath,
   validateSweepRoot,
-  writeSweepConfigFile,
 } from './sweep-config.js';
 import {
   assertSchedulerSafe,
@@ -30,7 +28,6 @@ import {
 } from './sweep-cron.js';
 import {
   SWEEP_LAUNCHD_LABEL,
-  buildSweepLaunchdPlist,
   installSweepLaunchdAgent,
   readSweepLaunchdStatus,
   sweepLaunchdAvailable,
@@ -75,12 +72,7 @@ import {
   sweepHome,
   withSweepInstanceLock,
 } from './sweep-state.js';
-import type {
-  ResolvedSweepConfig,
-  SweepConfigFile,
-  SweepReport,
-  SweepTier,
-} from './sweep-types.js';
+import type { ResolvedSweepConfig, SweepReport, SweepTier } from './sweep-types.js';
 
 export interface SweepCommandDependencies {
   json: (data: unknown) => void;
@@ -89,7 +81,6 @@ export interface SweepCommandDependencies {
   state?: ReturnType<typeof createSweepStateRepository>;
   now?: () => number;
   isInteractive?: () => boolean;
-  confirm?: (prompt: string) => Promise<boolean>;
   /** 恢复交互测试：undefined 表示 EOF，不能当作空选择后继续。 */
   question?: (prompt: string) => Promise<string | undefined>;
   /** 测试注入：替代真实扫描。 */
@@ -400,7 +391,6 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
   const crontab = deps.crontab ?? { read: readCrontab, write: writeCrontab };
   const interactive =
     deps.isInteractive ?? (() => Boolean(process.stdin.isTTY && process.stderr.isTTY));
-  const ask = deps.confirm ?? confirm;
 
   const sweep = program
     .command('sweep')
@@ -613,7 +603,7 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
       if (options.worktrees && !config.worktrees.enabled)
         throw new GwmError(
           'CONFIRMATION_REQUIRED',
-          '整棵 worktree 回收需要配置里 worktrees.enabled: true；命令行开关不能替代持久授权（先执行 gwm sweep enable --worktrees --yes）',
+          '整棵 worktree 回收需要配置里 worktrees.enabled: true；请显式设置该字段，schedule 不会自动开启',
           { configFile: config.filePath ?? sweepConfigPath() },
         );
       const reclaimWorktrees = config.worktrees.enabled;
@@ -622,13 +612,6 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
           'CONFIRMATION_REQUIRED',
           '无人值守时不能关闭远端证明：--offline 只允许手动执行',
           {},
-        );
-
-      if (auto && !config.allowUnattended)
-        throw new GwmError(
-          'CONFIRMATION_REQUIRED',
-          '--auto 需要配置里 allowUnattended: true；不会在没有明确授权时无人值守删除',
-          { configFile: config.filePath ?? sweepConfigPath() },
         );
 
       if (auto) {
@@ -907,74 +890,6 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
       else deps.text(JSON.stringify(data, null, 2));
     });
 
-  /**
-   * 写配置：开启无人值守回收。
-   *
-   * 只改显式授权字段，其余字段原样保留。配置文件必须已存在——sweep 配置要求
-   * `roots` 非空，凭空生成一份没有 roots 的配置只会让 cron 每晚 `CONFIG_INVALID`。
-   */
-  sweep
-    .command('enable')
-    .description('写配置：开启无人值守回收；--worktrees 额外授权整棵 worktree 回收')
-    .option('--worktrees', '同时写 worktrees.enabled: true')
-    .option('--yes', '确认写入配置')
-    .option('--config <file>', '显式指定配置文件')
-    .option('--json', '输出稳定 JSON envelope')
-    .action((options: Record<string, unknown>) => {
-      const file = configPathOf(options);
-      const raw = readSweepConfigRaw(file);
-      if (!raw)
-        throw new GwmError(
-          'CONFIG_INVALID',
-          `未找到 sweep 配置：${file}。请先创建带 roots 的配置；不会凭空生成一份没有 roots 的文件。`,
-          { file },
-        );
-      if (!options.yes)
-        throw new GwmError('CONFIRMATION_REQUIRED', '写入无人值守授权需要 --yes', { file });
-      const current = raw.worktrees;
-      const worktrees = options.worktrees
-        ? {
-            ...(current && typeof current === 'object' && !Array.isArray(current)
-              ? (current as Record<string, unknown>)
-              : {}),
-            enabled: true,
-          }
-        : current;
-      writeSweepConfigFile(file, {
-        ...raw,
-        allowUnattended: true,
-        ...(worktrees === undefined ? {} : { worktrees }),
-      } as SweepConfigFile);
-      const data = { file, allowUnattended: true, worktreesEnabled: Boolean(options.worktrees) };
-      if (options.json) deps.json(data);
-      else
-        deps.text(
-          `已写入 ${file}：allowUnattended=true${data.worktreesEnabled ? '，worktrees.enabled=true' : ''}`,
-        );
-    });
-
-  sweep
-    .command('disable')
-    .description('写配置：关闭无人值守回收与整棵 worktree 回收（两个危险开关一起关）')
-    .option('--config <file>', '显式指定配置文件')
-    .option('--json', '输出稳定 JSON envelope')
-    .action((options: Record<string, unknown>) => {
-      const file = configPathOf(options);
-      const raw = readSweepConfigRaw(file);
-      if (!raw) throw new GwmError('CONFIG_INVALID', `未找到 sweep 配置：${file}`, { file });
-      const current = raw.worktrees;
-      writeSweepConfigFile(file, {
-        ...raw,
-        allowUnattended: false,
-        ...(current && typeof current === 'object' && !Array.isArray(current)
-          ? { worktrees: { ...(current as Record<string, unknown>), enabled: false } }
-          : {}),
-      } as SweepConfigFile);
-      const data = { file, allowUnattended: false, worktreesEnabled: false };
-      if (options.json) deps.json(data);
-      else deps.text(`已写入 ${file}：allowUnattended=false，worktrees.enabled=false`);
-    });
-
   sweep
     .command('log')
     .description('读取动作日志尾部')
@@ -997,27 +912,17 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
     });
 
   sweep
-    .command('install-cron')
-    .description(
-      '按平台安装每日定时任务（macOS launchd / Linux systemd / crontab；需 allowUnattended: true）',
-    )
+    .command('schedule')
+    .description('注册并启用每日定时清理（按平台选择 systemd / launchd / crontab）')
     .option('--config <file>', '显式指定配置文件；会写进定时任务条目')
     .option('--at <HH:MM>', '每日执行时间', DEFAULT_CRON_AT)
     .option('--backend <kind>', 'auto | systemd | launchd | crontab（默认 auto）', 'auto')
-    .option('--yes', '跳过确认')
     .option('--no-verify', '跳过安装后的自检扫描')
     .option('--dry-run', '只打印将写入的条目，不修改任何调度器')
     .option('--json', '输出稳定 JSON envelope')
     .action(async (options: Record<string, unknown>) => {
       const configPath = configPathOf(options);
       const config = effectiveSweepConfig([], configPath);
-      if (!config.allowUnattended)
-        throw new GwmError(
-          'CONFIRMATION_REQUIRED',
-          'install-cron 需要配置里 allowUnattended: true；不会在没有明确授权时安装无人值守删除任务',
-          { configFile: configPath },
-        );
-
       const at = String(options.at ?? DEFAULT_CRON_AT);
       const backend = resolveSchedulerBackend(String(options.backend ?? 'auto'));
       const home = sweepHome();
@@ -1031,13 +936,6 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
         configPath,
         extraArgs,
       });
-      const launchdPlist = buildSweepLaunchdPlist({
-        at,
-        home,
-        stateRoot: state.root,
-        configPath,
-        extraArgs,
-      });
       const cronEntry = buildSweepCronEntry({
         at,
         home,
@@ -1045,22 +943,6 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
         configPath,
         extraArgs,
       });
-
-      if (!options.dryRun && !options.yes) {
-        const preview =
-          backend === 'systemd'
-            ? `将写入 systemd user timer：\n${SWEEP_SYSTEMD_TIMER}\n${systemdUnits.timer}`
-            : backend === 'launchd'
-              ? `将写入 launchd agent：\n${SWEEP_LAUNCHD_LABEL}\n${launchdPlist}`
-              : `将写入 crontab：\n${cronEntry.marker}\n${cronEntry.line}`;
-        if (!interactive())
-          throw new GwmError('CONFIRMATION_REQUIRED', '安装定时任务需要交互确认或明确 --yes', {
-            backend,
-            preview,
-          });
-        deps.text(preview);
-        if (!(await ask('继续？[y/N] '))) return;
-      }
 
       // 安装后自检：用与定时任务相同的环境跑一次只读 scan。失败则回滚。
       const verify = () => {
@@ -1153,24 +1035,24 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
         return;
       }
 
-      const plan = planInstall(crontab.read(), cronEntry);
-      if (!options.dryRun) {
-        crontab.write(plan.crontab);
+      const previousCrontab = crontab.read();
+      const plan = planInstall(previousCrontab, cronEntry);
+      if (!options.dryRun) crontab.write(plan.crontab);
+      const verification = verify();
+      if (verification && !verification.ok && !options.dryRun) {
+        // 更新已有任务也必须恢复原条目，不能把旧任务一并删除。
+        crontab.write(previousCrontab);
+        throw new GwmError('INVALID_ARGUMENT', '安装后自检失败，已恢复原 crontab', {
+          backend,
+          verification,
+        });
+      }
+      if (!options.dryRun)
         state.update(current => ({
           ...current,
           version: SWEEP_STATE_VERSION,
           schedulerInstalledAt: new Date(now()).toISOString(),
         }));
-      }
-      const verification = verify();
-      if (verification && !verification.ok && !options.dryRun) {
-        // crontab 回滚：写回安装前的内容。
-        crontab.write(planUninstall(plan.crontab).crontab);
-        throw new GwmError('INVALID_ARGUMENT', '安装后自检失败，已回滚 crontab 条目', {
-          backend,
-          verification,
-        });
-      }
       const data = {
         backend,
         ...plan,
@@ -1183,8 +1065,8 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
     });
 
   sweep
-    .command('uninstall-cron')
-    .description('移除本工具安装的定时任务（systemd timer 与 crontab 都清理）')
+    .command('unschedule')
+    .description('停用并移除本工具的定时清理（systemd / launchd / crontab）')
     .option('--dry-run', '只打印结果，不修改任何调度器')
     .option('--json', '输出稳定 JSON envelope')
     .action((options: Record<string, unknown>) => {
@@ -1626,13 +1508,13 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
  *
  * 定时任务必须**不依赖配置文件里可能被后续修改的默认值**：把 tier 与执行窗口
  * 固化进条目，这样即使有人改了 `~/.gwm-sweep.json`，已安装的定时任务行为不变，
- * 想改就重跑 `install-cron`。这是"安装时的意图"与"运行时的配置"分离。
+ * 想改就重跑 `schedule`。这是"安装时的意图"与"运行时的配置"分离。
  */
 export function buildSweepExtraArgs(config: ResolvedSweepConfig): string[] {
   const args: string[] = [];
   if (config.artifacts) for (const artifact of config.artifacts) args.push('--artifact', artifact);
   else for (const tier of config.tiers) args.push('--tier', tier);
-  // 整棵 worktree 回收需要"持久授权 + 当轮开关"两把钥匙，定时任务必须把开关也带上。
+  // 与安装时配置一致；运行时仍须 worktrees.enabled，不因条目里的参数绕过授权。
   if (config.worktrees.enabled) args.push('--worktrees');
   const days = Math.round(config.idleForMs / 86_400_000);
   if (days > 0) args.push('--idle-for', `${days}d`);

@@ -98,13 +98,12 @@ gwm sweep scan   --root ~/code --worktrees      # 同时评估整棵 worktree（
 gwm sweep clean  --root ~/code                   # 默认 dry-run
 gwm sweep clean  --root ~/code --yes             # 产物进回收站
 gwm sweep clean  --worktrees --yes               # 同时整棵回收闲置 worktree
-gwm sweep enable --worktrees --yes               # 写 allowUnattended + worktrees.enabled
-gwm sweep disable                                # 关掉两个危险开关
 gwm sweep status --json                          # 配置/阈值/上次运行/调度状态
 gwm sweep log --tail 50                          # 动作日志
 gwm sweep roots --suggest                        # 从现有 gwm 配置反推候选 roots（只读）
-gwm sweep install-cron --at 03:30 --yes          # 需配置 allowUnattended: true
-gwm sweep uninstall-cron
+gwm sweep schedule --at 03:30                    # 直接注册并启用每日任务
+gwm sweep schedule --dry-run                    # 只预览调度计划
+gwm sweep unschedule                             # 注销所有后端的 sweep 定时任务
 
 gwm sweep trash list                             # 回收站批次
 gwm sweep trash restore latest --yes             # 整批回退最近一次清理
@@ -117,6 +116,11 @@ gwm sweep trash purge --dry-run                  # 哪些批次已过期
 存档，还原后自动重新注册。`trash.retention`（默认 15d）到期后整批清理，跨设备的
 `.Trash-<uid>` 也参与清理。
 
+`schedule` 是显式启用命令，无需 `--yes`、交互确认或预先授权；`--at` 默认本地时间
+`03:30`，支持 `--config`、`--dry-run`、`--no-verify` 与 `--json`。`unschedule` 同时
+注销 systemd、launchd、crontab 中本工具的任务，支持 `--dry-run` / `--json`；两者均
+不修改 `worktrees.enabled`。
+
 定时任务按平台选后端（`--backend auto|systemd|crontab|launchd`）：macOS 用 **launchd**
 （`~/Library/LaunchAgents/dev.gwm.sweep.plist`），Linux 用 **systemd user timer**
 （`gwm-sweep.timer`），无用户级 systemd 时回退 crontab。选 systemd 是因为
@@ -124,8 +128,8 @@ gwm sweep trash purge --dry-run                  # 哪些批次已过期
 在登录时补跑一次，并设 `LowPriorityIO`/`Nice=10`。
 
 service 单位**完全自描述**：写死 `HOME`/`PATH`/`LANG`/`LC_ALL` 与 `--config`，不继承
-systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，所以之后改配置
-文件不影响已安装任务，想改就重跑 `install-cron`。安装后立即用同一份环境跑一次只读
+systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，修改这些已固化的
+参数后需重跑 `schedule`。安装后立即用同一份环境跑一次只读
 `sweep scan --json` 自检，失败则回滚到安装前的状态。
 
 配置在 `~/.gwm-sweep.json`（`SWEEP_CONFIG` 可覆盖），**不复用** `.gwm-config.json`：
@@ -139,7 +143,6 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
   "tiers": ["regenerable"],
   "worktrees": { "enabled": false, "idleFor": "45d", "mode": "remove", "remoteProof": true },
   "mode": "trash",
-  "allowUnattended": true,
   "trash": { "retention": "15d" }
 }
 ```
@@ -166,7 +169,8 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
 - **预算截断只影响中断点**：root 撞 `limits`（条目或时间）时整体报 `partial`，但降级
   只落在中断点所在的那个项目上；此前已完整扫过的项目照常进候选——产物门禁是逐项独立
   验证的，截断只会漏候选，不会多删。
-- **整棵 worktree 回收**需 `worktrees.enabled: true`；授权后 `scan`/`clean` 都自动包含
+- 旧配置 `allowUnattended` 兼容读取但忽略，不进入生效配置，也不是执行或调度授权开关。
+- **整棵 worktree 回收**需独立显式配置 `worktrees.enabled: true`；授权后 `scan`/`clean` 都自动包含
   worktree，`--worktrees` 只用于未授权时预览。默认 `git worktree remove`（保留 branch ref 与 Git 对象，恢复用
   `gwm get <repo> --worktree <branch>`），`mode: "trash"` 则移入回收站后 prune 注册。
   门禁：干净、非 detached、未 lock、无嵌套 worktree、无 index 隐藏态、无 submodule、
@@ -188,5 +192,6 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
 - **状态与日志**：`~/.gwm-sweep-<host hash>/` 下 `state.json`（运行记录与失败冷却）、
   `actions.log`（JSONL，1MiB 轮转保留 5 份）、`cron.log`。状态只用于审计与冷却，
   **从不参与删除资格判定**。
-- **并发**：单一机器级锁；cron 与手动同时触发时后到者 `RESOURCE_BUSY` 并退出 0。
-  连续失败后 24h 冷却期内 `--auto` 直接跳过。
+- **定时运行与并发**：保留隐藏的 `--auto` 模式，使用已有机器配置直接执行；单一
+  机器级锁下，定时与手动同时触发时后到者 `RESOURCE_BUSY` 并退出 0。连续失败后
+  24h 冷却期内 `--auto` 直接跳过。

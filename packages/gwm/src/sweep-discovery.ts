@@ -464,10 +464,10 @@ export function discoverSweepRepositories(
       if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) continue;
       // 挂载点是**预期内的正常边界**，不是范围错误。把它记成 scopeIssue 会让
       // 整份报告变 partial，从而任何"root 在独立数据盘上"的机器永远不删东西，
-      // 也会让 install-cron 的自检失败回滚。
+      // 也会让 schedule 的自检失败回滚。
       // 只有**严格后代**才可能是边界。root 自身若正好是一个挂载点（独立数据盘、
       // bind mount 的 `$HOME/code`），它的 `dev` 就是基线，跳过整个 root 会让
-      // `disposition` 报 `complete` 却一个项目都没有——而 `install-cron` 的自检
+      // `disposition` 报 `complete` 却一个项目都没有——而 `schedule` 的自检
       // 只看 `partial`，于是装上一个永远不会回收任何东西的定时任务。
       if (path !== root && (stat.dev !== rootDevice || mountSet.has(path))) {
         mountBoundaries.push(path);
@@ -517,7 +517,7 @@ export function discoverSweepRepositories(
       if (classified === 'bare') {
         // bare 仓库是**预期内的常态**（gwm 自己的布局就是 bare + worktree），
         // 不是范围异常。把它记成 scopeIssue 会让整份报告变 partial，从而
-        // 在任何典型开发机上永远不删任何东西，也让 install-cron 的自检失败。
+        // 在任何典型开发机上永远不删任何东西，也让 schedule 的自检失败。
         bareRepositories.push(path);
         continue;
       }

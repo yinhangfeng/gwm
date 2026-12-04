@@ -17,9 +17,6 @@ gwm sweep scan   --root ~/code --idle-for 7d   # 单次改阈值，只看 7 天�
 gwm sweep clean  --root ~/code                 # 默认 dry-run，只打印计划
 gwm sweep clean  --root ~/code --yes           # 执行，默认进回收站
 gwm sweep clean  --worktrees --yes             # 同时整棵回收闲置 worktree
-gwm sweep enable --yes                         # 写配置：allowUnattended: true
-gwm sweep enable --worktrees --yes             # 追加 worktrees.enabled: true
-gwm sweep disable                              # 关掉两个危险开关
 gwm sweep status --json                        # 配置/阈值/上次运行/调度状态
 gwm sweep log --tail 50                        # 动作日志（JSONL）
 gwm sweep roots --suggest                      # 从现有 gwm 配置反推候选扫描根
@@ -38,15 +35,20 @@ owner-resolved `cloneDir`、以及仓库 primary 的父目录推导候选，每�
 去重时**保留内层而非外层**：`cloneDir` 是用户明确配置的范围，而由仓库父目录推导出的
 候选往往更宽。建议更宽的范围会悄悄扩大删除面，方向是错的。
 
-定时任务安装（需要配置 `allowUnattended: true`，且必须显式 `--yes`）：
+用户明确要求启用定时清理时，执行 `schedule` 即直接注册并启用每日任务；无需 `--yes`、交互确认或另一个授权开关：
 
 ```bash
-gwm sweep install-cron --at 03:30 --yes
-gwm sweep install-cron --at 03:30 --dry-run          # 只看将写入的 unit / 条目
-gwm sweep install-cron --backend crontab --yes       # 强制用 crontab
-gwm sweep install-cron --no-verify --yes             # 跳过安装后自检
-gwm sweep uninstall-cron
+gwm sweep schedule --at 03:30
+gwm sweep schedule --dry-run                        # 只看将写入的 unit / 条目
+gwm sweep schedule --backend crontab                # 强制用 crontab
+gwm sweep schedule --config /path/to/sweep.json      # 固定机器配置路径
+gwm sweep schedule --no-verify                      # 跳过安装后自检
+gwm sweep unschedule                                # 注销所有后端的 sweep 定时任务
 ```
+
+`--at` 默认本地时间 `03:30`；`--json` 输出稳定 envelope。`unschedule` 同时清理本工具在
+systemd、launchd、crontab 的注册，保留其它任务，支持 `--dry-run` / `--json`。
+调度命令只管理任务，保持 `worktrees.enabled` 原值；整棵 worktree 回收仍须单独显式配置。
 
 **后端选择**（`--backend auto|systemd|crontab|launchd`，默认 `auto`）：
 
@@ -71,7 +73,7 @@ systemd 优先的原因是 `Persistent=true` 原生补跑错过的运行（关�
 
 **单位完全自描述**：service 里写死 `HOME`、`PATH`、`LANG`、`LC_ALL` 与 `--config`，
 不依赖 systemd 会话继承的环境。tier / 名单与 `--idle-for` 也固化进 `ExecStart`——
-之后改配置文件不会改变已安装任务的行为，想改就重跑 `install-cron`。
+之后修改已固化的 tier / 名单或 `idleFor`，需重跑 `schedule` 更新任务参数。
 
 **安装后自检**：装完立即用同一份环境跑一次只读 `sweep scan --json`。不只看退出码，
 还检查 `disposition`——root 缺失或权限不足时 `scan` 仍以 0 退出但整体是 `partial`，
@@ -89,9 +91,9 @@ gwm sweep --config /path/to/sweep.json scan
 gwm sweep scan --config /path/to/sweep.json
 ```
 
-没有配置文件也能用：传 `--root` 即可，其它字段走内置默认。只有 `--auto`、
-`install-cron` 与 `enable` 需要配置文件存在。**不复用** `.gwm-config.json`：后者按
-cwd 向上发现，cron 的 cwd 与交互式 shell 不同会读到另一份配置。
+`scan` / `clean` 没有配置文件也能用：传 `--root` 即可，其它字段走内置默认，
+隐藏的 `clean --auto` 模式同样遵循该规则。`schedule` 需要已有的机器配置文件与显式 roots。**不复用** `.gwm-config.json`：后者按
+cwd 向上发现，定时任务的 cwd 与交互式 shell 不同会读到另一份配置。
 
 ```json
 {
@@ -106,7 +108,6 @@ cwd 向上发现，cron 的 cwd 与交互式 shell 不同会读到另一份配�
     "remoteProof": true
   },
   "mode": "trash",
-  "allowUnattended": true,
   "trash": { "retention": "15d" },
   "exclude": ["vendor-snapshots"],
   "maxDepth": 16,
@@ -131,7 +132,7 @@ cwd 向上发现，cron 的 cwd 与交互式 shell 不同会读到另一份配�
   `true`（删除前定向 fetch 一个分支）。
 - `trash.retention` 默认 `15d`：回收站里的**批次**超过它整体清理。
 - `mode` 默认 `trash`。`permanent` 直接删除，不可恢复，且必须配置里显式允许。
-- `allowUnattended` 默认 `false`；`--auto` 与 `install-cron` 都要求它为 `true`。
+- 旧配置 `allowUnattended` 兼容读取但忽略，不进入生效配置，也不是执行或调度授权开关。
 
 ## 会删什么、不会删什么
 
@@ -284,8 +285,8 @@ gwm sweep trash unprotect latest --yes          # 放弃一次中断的恢复，
 当前快照检查以 Linux 挂载信息为边界；未知平台、嵌套 mount、硬链接和无法安全验证的 filter/LFS、partial/sparse
 配置拒绝自动回收/恢复。预算耗尽同样拒绝，不把不完整快照标为完整。
 
-并发：单一机器级锁，后到者 `RESOURCE_BUSY` 并退出 0。连续失败后 24h 冷却期内
-`--auto` 跳过。
+`--auto` 保留为隐藏的定时运行模式，使用已有机器配置直接执行。并发仍是单一机器级锁，
+后到者 `RESOURCE_BUSY` 并退出 0；连续失败后 24h 冷却期内 `--auto` 跳过。
 
 ## 跳过理由（稳定取值）
 
@@ -315,7 +316,7 @@ worktree：`not_a_worktree`、`worktrees_disabled`、`orphan_repository`、`dirt
 4. 产物默认进回收站；跨设备且无 `.Trash-<uid>` 时跳过，不降级为永久删除。
 5. worktree 整棵删除默认走 `git worktree remove`（不带 `--force`），refs 与对象保留。
 6. 不确定一律 `REVIEW`，永不 `REMOVABLE`。
-7. `--auto` 与 `install-cron` 都要求配置 `allowUnattended: true`；整棵 worktree 回收
-   还要求 `worktrees.enabled: true`。两者都不能靠命令行绕过。
+7. 整棵 worktree 回收仍要求独立显式配置 `worktrees.enabled: true`，`--worktrees` 只作
+   未授权时的只读预览，不能替代这项配置。
 8. 单次删除不是事务：失败项如实报告，不回滚已成功项，不递归 `rm` 兜底。
 9. 回退同样不覆盖：目标存在就跳过，批次清单被篡改的条目一律拒绝。

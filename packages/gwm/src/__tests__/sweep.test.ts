@@ -126,7 +126,7 @@ describe('sweep config', () => {
     const config = resolveSweepConfig({ version: 2, roots: [dir] });
     expect(config.tiers).toEqual(['regenerable']);
     expect(config.mode).toBe('trash');
-    expect(config.allowUnattended).toBe(false);
+    expect(config).not.toHaveProperty('allowUnattended');
     // 默认深度从 8 提到 16：实测家目录在 8 层下产生 23,560 条截断记录。
     expect(config.maxDepth).toBe(16);
     // 产物遍历默认 3 层：覆盖 `packages/group/web/dist` 这类分组布局。

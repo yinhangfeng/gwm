@@ -17,7 +17,7 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
 
 ### 目标
 
-- 一个清理入口（sweep）、一套 consent（`allowUnattended` + `worktrees.enabled`）、一套状态与报告。
+- 一个清理入口（sweep）、一套执行边界（手动 `clean --yes`、显式 `schedule` 注册定时任务、独立配置 `worktrees.enabled`）、一套状态与报告。
 - 消除"同一批目录被两套相反默认策略覆盖"：gc 默认删 `node_modules`（14d、永久 `rm`），
   sweep 早期默认不删（当时 `node_modules` 在 `regenerable_expensive`、90d、回收站）；
   该差异已收敛——`node_modules` 现在属默认回收档，两者都删，差别只在回收站与阈值。
@@ -59,7 +59,6 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
     "mode": "remove",
     "remoteProof": true
   },
-  "allowUnattended": false,
   "mode": "trash",
   "exclude": [],
   "trash": { "retention": "15d" }
@@ -75,7 +74,8 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
 | `artifacts: []`                                                       | 合法：不回收任何产物                                         |
 | `idleFor` / `worktrees.idleFor` / `trash.retention` 为正数时长        | `CONFIG_INVALID`                                             |
 | `worktrees.mode ∈ {remove, trash}`；`trash` 时 `trash.retention` 生效 | `CONFIG_INVALID`                                             |
-| `worktrees.enabled: true` + `allowUnattended: false`                  | 允许手动 `--yes`，`--auto` / cron 报 `CONFIRMATION_REQUIRED` |
+| `worktrees.enabled: true`                                           | 手动 `clean --yes` 与定时 `--auto` 均可评估整棵回收；仍须通过全部门禁 |
+| 旧配置 `allowUnattended`                                            | 兼容读取但忽略，不进入生效配置，也不是执行或调度授权开关 |
 | 未知字段                                                              | `CONFIG_INVALID`（沿用现状）                                 |
 
 ### 4.3 候选集合
@@ -89,12 +89,12 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
 gwm sweep scan    [--root <dir>]... [--days N] [--all] [--worktrees] [--json]
 gwm sweep clean   [--root <dir>]... [--older-than D] [--tier T]... [--artifact NAME]...
                   [--worktrees] [--yes] [--permanent] [--offline] [--json]
-gwm sweep enable  [--worktrees] [--yes] [--json]
-gwm sweep disable [--json]
 gwm sweep status  [--json]
 gwm sweep log     [--tail N]
 gwm sweep roots   --suggest
-gwm sweep install-cron | uninstall-cron
+gwm sweep schedule [--at HH:MM] [--backend auto|systemd|launchd|crontab]
+                   [--config <file>] [--dry-run] [--no-verify] [--json]
+gwm sweep unschedule [--dry-run] [--json]
 ```
 
 变化点：
@@ -103,14 +103,15 @@ gwm sweep install-cron | uninstall-cron
 - `clean --worktrees`：同一轮执行；无 `--yes` 仍只预览。
 - `--artifact <name>`：单次名单，与 `--tier` 互斥。
 - `--offline`：禁止任何 fetch；远端证明降级为本地已有的 `refs/remotes/origin/<branch>`，报告里标 `remote.source: "cached"`。`--auto` 拒绝 `--offline`。
-- `enable` / `disable`：首次让 sweep 具备写配置能力。
+- 旧 `enable` / `disable` 命令已移除，sweep 不再通过它们写配置授权。
 
-`sweep enable` 的硬约束：
+调度契约：
 
-1. 配置文件不存在 → `CONFIG_INVALID`，提示"先写一份带 roots 的配置"，不凭空造配置。
-2. 写前完整校验；symlink 拒写；原子替换（沿用 `writeConfigFile` 的语义，目标是 sweep 配置文件）。
-3. `enable` 必须 `--yes`；`--worktrees` 额外写 `worktrees.enabled: true`。
-4. `disable` 同时写 `allowUnattended: false` 与 `worktrees.enabled: false`，两个危险开关一起关。
+1. `schedule` 使用已有、完整校验的机器配置与显式 roots，直接注册并启用每日任务；无需 `--yes`、无交互确认、无需预先启用授权。
+2. `--at` 默认本地时间 `03:30`；保留 `--backend`、`--config`、`--dry-run`、`--no-verify`、`--json`。默认仍做安装后只读扫描自检，失败回滚。
+3. `unschedule` 沿用原卸载实现，同时注销 systemd、launchd、crontab 的 sweep 任务，保留其它任务。
+4. 两个调度命令均不改写配置；`worktrees.enabled` 仍是独立的显式配置，不会被自动开启或关闭。
+5. 手动 `clean` 默认 dry-run，`--yes` 才执行；保留隐藏的定时运行模式 `--auto`，不再检查旧无人值守授权字段，冷却与既有 offline 规则保持不变。
 
 ## 6. 执行流水线
 
@@ -248,7 +249,7 @@ gwm sweep install-cron | uninstall-cron
 | `gc.worktrees`                    | `worktrees.enabled` | 相同                                                              |
 | `gc.worktreeIdleFor`              | `worktrees.idleFor` | 相同                                                              |
 | `gc.idleFor` / `dirtyIdleFor`     | `idleFor`           | gc 是"gwm 观察基线闲置"，sweep 是"Git 文件活动"；**不能直接换算** |
-| `gc.auto`                         | `allowUnattended`   | 机会式开关 vs 无人值守授权                                        |
+| `gc.auto`                         | 显式 `schedule`    | 旧机会式开关已移除；当前由用户显式注册 OS 每日任务，无配置授权开关 |
 | `gc.interval` / `failureCooldown` | —                   | 频率交给调度器；冷却固定 24h                                      |
 | `pin` / `touch --active-for`      | `exclude`           | 保护粒度下降                                                      |
 
@@ -270,7 +271,7 @@ gwm sweep install-cron | uninstall-cron
 
 ## 12. 测试计划
 
-1. 配置：未知字段、`artifacts`/`tiers` 互斥、`artifacts: []`、`worktrees` × `allowUnattended` 组合、`--auto` 拒绝降级。
+1. 配置与调度：未知字段、`artifacts`/`tiers` 互斥、`artifacts: []`、旧 `allowUnattended` 兼容忽略、`worktrees.enabled` 的独立门禁、`--auto` 拒绝降级；`schedule` 无额外确认并直接启用，`unschedule` 清理所有后端且不改配置。
 2. 门禁：16 条各一个 fixture（复用现有 gc-worktree 测试的构造方式）。
 3. 远端：本地 bare 仓库模拟 ahead=0 / ahead>0 / fetch 失败 / `insteadOf` 覆盖（全程不联网）。
 4. 执行：`remove` 后 branch ref 与对象仍在；`trash` 后注册已 prune；`recovery` 命令可复现。
@@ -282,7 +283,7 @@ gwm sweep install-cron | uninstall-cron
 | #   | 任务                                                                                              | 依赖  |
 | --- | ------------------------------------------------------------------------------------------------- | ----- |
 | T1  | 原语搬迁与改名（manifest / git-run / state-dir / duration / artifact-policy），注册表去掉 gc 字段 | —     |
-| T2  | sweep 配置：`artifacts`、`worktrees`、校验、`enable` / `disable` 写配置                           | T1    |
+| T2  | sweep 配置：`artifacts`、`worktrees`、校验与独立显式的 `worktrees.enabled`                       | T1    |
 | T3  | worktree 候选发现（复用 `sweep-discovery` 的 common/worktree 解析）                               | T1    |
 | T4  | 资格门禁移植（本地 12 条）                                                                        | T3    |
 | T5  | 远端证明移植（定向 fetch + containment + 传输覆盖检测）                                           | T4    |

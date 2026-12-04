@@ -25,7 +25,7 @@ gwm skills get core
 - 配置上下文、路径/alias/编码、packages 元数据或 skill 安装范围：`gwm skills get config`。
 - 导入现有 clone、清单、按配置批量 clone 或导出：`gwm skills get import`。
 - dirty/force、身份/布局碰撞、锁、slot 切换、删除或 prune：`gwm skills get safety`。
-- 产物回收、整棵闲置 worktree 回收、cron 定时任务、`~/.gwm-sweep.json`、sweep scan/clean/enable/status/log：`gwm skills get sweep`。
+- 产物回收、整棵闲置 worktree 回收、定时任务 schedule/unschedule、`~/.gwm-sweep.json`、sweep scan/clean/status/log：`gwm skills get sweep`。
 
 ## 硬安全规则
 
