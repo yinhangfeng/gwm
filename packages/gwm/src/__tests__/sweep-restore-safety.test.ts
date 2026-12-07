@@ -19,7 +19,7 @@ import {
   objectArchivePath,
   verifyObjectArchive,
 } from '../sweep-object-archive.js';
-import { snapshotPayload } from '../sweep-payload.js';
+import { isCoarsePayload, snapshotPayload, snapshotPayloadCoarse } from '../sweep-payload.js';
 import { repoIdentity } from '../sweep-repo-identity.js';
 import { ScanBudget } from '../manifest.js';
 import { executeRestore, planRestore, type RestoreDecision } from '../sweep-restore.js';
@@ -219,7 +219,12 @@ describe('restore source kinds and durable real-journal resumes', () => {
         backupReleased: false,
         phase: 'committed',
       });
-      expect(snapshotPayload(target).digest).toBe(before.digest);
+      // 产物用粗粒度证据：用同一算法重算目标摘要。
+      expect(
+        isCoarsePayload(before)
+          ? snapshotPayloadCoarse(target).digest
+          : snapshotPayload(target).digest,
+      ).toBe(before.digest);
       expect(lstatSync(join(value.filesDir, item.name), { throwIfNoEntry: false })).toBeDefined();
       if (kind === 'file') expect(lstatSync(target).isFile()).toBe(true);
       if (kind === 'symlink') expect(readlinkSync(target)).toBe('relative-target');

@@ -282,8 +282,13 @@ gwm sweep trash unprotect latest --yes          # 放弃一次中断的恢复，
 - `restore/<batchId>/`：guard、journal 和保留的验证现场；显式 unprotect 标记 abandoned，保留历史审计。
 - `.gwm-object-validation/`：清理前对象验证现场；放在批次外，未知文件不自动删除。当前需人工确认后管理。
 
-当前快照检查以 Linux 挂载信息为边界；未知平台、嵌套 mount、硬链接和无法安全验证的 filter/LFS、partial/sparse
+当前快照检查以 Linux 挂载信息为边界；未知平台、嵌套 mount 和无法安全验证的 filter/LFS、partial/sparse
 配置拒绝自动回收/恢复。预算耗尽同样拒绝，不把不完整快照标为完整。
+
+**硬链接**：产物条目用粗粒度证据（结构摘要 + 条目数 + 字节数，不逐文件哈希），
+因此 pnpm/npm 那种全是到全局 store 硬链接的 `node_modules` 可以正常回收——同一设备内
+rename 保留链接，删除只减少引用计数，store 不受影响。代价是产物快照不记录文件内容，
+同尺寸的内容改写不会被发现（产物本身可再生成）。worktree 条目仍用逐文件完整快照。
 
 `--auto` 保留为隐藏的定时运行模式，使用已有机器配置直接执行。并发仍是单一机器级锁，
 后到者 `RESOURCE_BUSY` 并退出 0；连续失败后 24h 冷却期内 `--auto` 跳过。

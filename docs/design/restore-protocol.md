@@ -187,6 +187,6 @@ gwm sweep trash restore <batch|latest> --yes [--json]
 
 增加以下测试：总确认期间purge改变批次须重新确认；第一项成功后等待问题仍有保护（包括崩溃解锁后）；journal/fsync/保护失败停止后续；add成功但发布/提交失败保持原件与可诊断注册；外部创建空目标或替换祖先时no-clobber或拒绝；--yes+suffix不能绕过分支占用；不存在item/跨卷同id/JSON partial/文件-only；manifest roots=/、hardlink/no-follow、伪造journal身份；同名不同仓库存档隔离。
 
-当前修复按本契约实现，仍需独立复审和全仓验证后交付。支持范围以源码门禁为准：未知 filter/LFS、partial/sparse、硬链接、嵌套挂载点、无法完整枚举或校验的数据 fail-closed。非 Linux 的快照挂载边界未验证，因此拒绝自动恢复，不宣称跨平台已验收。
+当前修复按本契约实现，仍需独立复审和全仓验证后交付。支持范围以源码门禁为准：未知 filter/LFS、partial/sparse、嵌套挂载点、无法完整枚举或校验的数据 fail-closed。硬链接不再拒绝——产物条目使用粗粒度证据（结构摘要 + 条目数 + 字节数），worktree 仍用逐文件完整快照并记录 `nlink`。非 Linux 的快照挂载边界未验证，因此拒绝自动恢复，不宣称跨平台已验收。
 
 目录与日志 fsync 的 fixture 失败测试不是实际断电测试；校验摘要只检测一致性，不是同 UID 恶意篡改的身份认证。成功/失败验证 scratch 仍作为审计保留，需人工确认后管理。所有 `.purging-*`/未知 payload/损坏清单保留并报告，不凭名称自动重试销毁。

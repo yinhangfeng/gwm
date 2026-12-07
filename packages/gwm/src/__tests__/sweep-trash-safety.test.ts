@@ -439,10 +439,14 @@ describe('payload integrity contract', () => {
     expect(() => verifyPayloadSnapshot(path, snapshot)).not.toThrow();
   });
 
-  it('refuses hardlinks, invalid UTF-8, symlink ancestors and forged snapshots', () => {
+  it('records hardlinks instead of refusing them, and still rejects bad names and forged snapshots', () => {
     const f = fixture();
+    // pnpm 的 node_modules 几乎全是到全局 store 的硬链接。硬链接不是删除风险：
+    // 同设备 rename 保留链接，删除只减少引用计数。快照记录 nlink 以便发现链接变化。
     fs.linkSync(join(f.source, 'saved.txt'), join(f.source, 'hardlink'));
-    expect(() => snapshotPayload(f.source)).toThrow('硬链接');
+    const linked = snapshotPayload(f.source);
+    expect(linked.entries.find(entry => entry.path === 'hardlink')?.nlink).toBe(2);
+    expect(linked.entries.find(entry => entry.path === 'saved.txt')?.nlink).toBe(2);
     removeFixtureFile(join(f.source, 'hardlink'));
     const raw = Buffer.concat([Buffer.from(`${f.source}/`), Buffer.from([0xff])]);
     fs.writeFileSync(raw, 'invalid filename');
@@ -694,7 +698,7 @@ describe('strict private manifest and journal data', () => {
   });
 });
 
-it('rejects a payload modified while the snapshot was being taken', () => {
+it('rejects a payload modified while the full snapshot was being taken', () => {
   // 快照窗口就是整棵树被哈希的耗时（大产物是秒级），期间被并发改写是真实场景。
   // 这是 `verifyPayloadSnapshot` 唯一能抓的东西：根目录的 (dev,ino,size,mtime)
   // 在这种情况下完全不变，所以绝不能用根元组来省掉这次校验。
@@ -725,6 +729,28 @@ it('rejects a payload modified while the snapshot was being taken', () => {
     ino: rootBefore.ino,
     size: rootBefore.size,
     mtimeMs: rootBefore.mtimeMs,
+  });
+
+  const snapshot = sweepPayload.snapshotPayload(f.source);
+  expect(() => sweepPayload.verifyPayloadSnapshot(f.source, snapshot)).toThrow(/不一致/);
+});
+
+it('rejects an artifact whose structure changed while the coarse snapshot was taken', () => {
+  // 产物用粗粒度证据（不逐文件哈希），能抓的是结构变化：条目数、大小、类型。
+  // 同尺寸的内容改写不在覆盖范围内——产物本身可再生成，这条取舍写在
+  // `CoarsePayloadSnapshot` 的注释里。
+  const f = fixture();
+  const deep = join(f.source, 'a', 'b');
+  fs.mkdirSync(deep, { recursive: true });
+  for (let index = 0; index < 50; index++)
+    fs.writeFileSync(join(deep, `f${index}.bin`), Buffer.alloc(4096));
+
+  const realSnapshot = sweepPayload.snapshotPayloadCoarse;
+  const spy = vi.spyOn(sweepPayload, 'snapshotPayloadCoarse');
+  spy.mockImplementationOnce((path, options) => {
+    const snapshot = realSnapshot(path, options);
+    fs.writeFileSync(join(deep, 'f0.bin'), Buffer.alloc(8192, 0x41));
+    return snapshot;
   });
 
   expect(() =>

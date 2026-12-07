@@ -23,6 +23,8 @@ export interface PayloadSnapshot {
     path: string;
     kind: 'file' | 'directory' | 'symlink';
     mode: number;
+    /** 硬链接数；pnpm 的 `node_modules` 几乎全是到全局 store 的硬链接。 */
+    nlink?: number;
     size?: number;
     digest?: string;
     link?: string;
@@ -89,7 +91,7 @@ export function assertPayloadSnapshot(value: unknown): asserts value is PayloadS
       invalid('payload 快照条目无效');
     if (
       Object.keys(entry).some(
-        key => !['path', 'kind', 'mode', 'size', 'digest', 'link'].includes(key),
+        key => !['path', 'kind', 'mode', 'nlink', 'size', 'digest', 'link'].includes(key),
       ) ||
       typeof entry.path !== 'string' ||
       !utf8(entry.path) ||
@@ -100,6 +102,7 @@ export function assertPayloadSnapshot(value: unknown): asserts value is PayloadS
       !Number.isSafeInteger(entry.mode) ||
       entry.mode < 0 ||
       entry.mode > 0o7777 ||
+      (entry.nlink !== undefined && (!Number.isSafeInteger(entry.nlink) || entry.nlink < 1)) ||
       (previous !== undefined && entry.path <= previous)
     )
       invalid('payload 快照路径或类型无效');
@@ -184,11 +187,13 @@ export function snapshotPayload(
           ? 'file'
           : undefined;
     if (!kind) invalid('payload 内含不支持的节点', current);
-    if (kind !== 'directory' && before.nlink !== 1) invalid('payload 不支持硬链接', current);
     const entry: PayloadSnapshot['entries'][number] = {
       path: relativePath,
       kind,
       mode: before.mode & 0o7777,
+      // 硬链接本身不是删除风险：同一设备内 rename 保留链接，删除只减少引用计数，
+      // pnpm store 里那份不受影响。记录 nlink 让"遍历期间链接数变化"仍可被检出。
+      ...(kind === 'directory' ? {} : { nlink: before.nlink }),
     };
     entries.push(entry);
     if (kind === 'file') {
@@ -305,4 +310,168 @@ export function verifyPayloadSnapshot(
     actual.rootKind !== snapshot.rootKind
   )
     invalid('payload 与清理前快照不一致', path);
+}
+
+/**
+ * 粗粒度 payload 证据：只保留结构摘要、条目数与字节数，不保存每个文件的路径和哈希。
+ *
+ * 依赖目录（pnpm/npm 的 `node_modules`）动辄数十万条目、数 GiB，且几乎全是到全局
+ * store 的硬链接。逐文件快照会让回收站清单膨胀到几百 MB，逐文件哈希也会让单次清理
+ * 多花几分钟。产物本身可再生成，因此对产物只保留"结构没有被截断或替换"的证据：
+ * 摘要覆盖每个条目的路径、类型、权限与大小，而同一设备内的 rename 不改变这些字段，
+ * 所以移动前后可以直接比对。
+ *
+ * worktree 仍然用完整快照：它承载不可再生成的工作内容。
+ */
+export interface CoarsePayloadSnapshot {
+  version: 2;
+  rootKind: 'file' | 'directory' | 'symlink';
+  entryCount: number;
+  bytes: number;
+  digest: string;
+}
+
+export type PayloadEvidence = PayloadSnapshot | CoarsePayloadSnapshot;
+
+const MAX_COARSE_ENTRIES = 4_000_000;
+const MAX_COARSE_MS = 300_000;
+
+export function isCoarsePayload(value: unknown): value is CoarsePayloadSnapshot {
+  return (
+    Boolean(value) && typeof value === 'object' && (value as { version?: unknown }).version === 2
+  );
+}
+
+export function assertCoarsePayloadSnapshot(
+  value: unknown,
+): asserts value is CoarsePayloadSnapshot {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('payload 证据格式无效');
+  const snapshot = value as CoarsePayloadSnapshot;
+  if (
+    Object.keys(snapshot).some(
+      key => !['version', 'rootKind', 'entryCount', 'bytes', 'digest'].includes(key),
+    ) ||
+    snapshot.version !== 2 ||
+    !['file', 'directory', 'symlink'].includes(snapshot.rootKind) ||
+    !Number.isSafeInteger(snapshot.entryCount) ||
+    snapshot.entryCount < 1 ||
+    !Number.isSafeInteger(snapshot.bytes) ||
+    snapshot.bytes < 0 ||
+    typeof snapshot.digest !== 'string' ||
+    !DIGEST.test(snapshot.digest)
+  )
+    invalid('payload 证据字段无效');
+}
+
+/** 任一种 payload 证据都要先过各自的严格校验，再当作完整性依据。 */
+export function assertPayloadEvidence(value: unknown): asserts value is PayloadEvidence {
+  if (isCoarsePayload(value)) assertCoarsePayloadSnapshot(value);
+  else assertPayloadSnapshot(value);
+}
+
+/**
+ * 结构摘要：逐条编码 (类型, 相对路径, 权限, 大小)。排序保证同一棵树总是得到同一摘要。
+ * 不读文件内容，因此对硬链接与超大目录同样适用。
+ */
+function coarseScan(path: string, options: { skipRootGit?: boolean } = {}): CoarsePayloadSnapshot {
+  if (!utf8(path)) invalid('payload 路径不是有效 UTF-8', path);
+  const root = resolve(path);
+  assertSafeAncestors(dirname(root));
+  const mounts = mountPoints();
+  if (mounts.some(point => point !== root && isWithin(root, point)))
+    invalid('payload 内含嵌套挂载点', root);
+  const rootStat = lstatSync(root);
+  const hash = createHash('sha256');
+  let entryCount = 0;
+  let bytes = 0;
+  const started = performance.now();
+  const visit = (current: string, relativePath: string): void => {
+    if (performance.now() - started >= MAX_COARSE_MS) invalid('payload 校验超过时间预算', root);
+    if (entryCount >= MAX_COARSE_ENTRIES) invalid('payload 校验超过条目预算', root);
+    const stat = lstatSync(current);
+    if (stat.dev !== rootStat.dev) invalid('payload 内含跨设备节点', current);
+    const kind = stat.isSymbolicLink()
+      ? 'symlink'
+      : stat.isDirectory()
+        ? 'directory'
+        : stat.isFile()
+          ? 'file'
+          : undefined;
+    if (!kind) invalid('payload 内含不支持的节点', current);
+    const size = kind === 'file' ? stat.size : kind === 'symlink' ? stat.size : 0;
+    hash.update(`${kind}\0${relativePath}\0${stat.mode & 0o7777}\0${size}\n`);
+    entryCount += 1;
+    if (kind === 'file') bytes += stat.size;
+    if (kind !== 'directory') return;
+    const names: string[] = [];
+    const directory = opendirSync(current, { encoding: 'buffer' as BufferEncoding });
+    try {
+      for (;;) {
+        const child = directory.readSync();
+        if (!child) break;
+        const raw = child.name as unknown;
+        if (!Buffer.isBuffer(raw)) invalid('payload 文件名编码不确定', current);
+        let name: string;
+        try {
+          name = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+        } catch {
+          invalid('payload 文件名不是有效 UTF-8', current);
+        }
+        if (!utf8(name) || name.includes('/') || name.includes('\\'))
+          invalid('payload 文件名无效', current);
+        names.push(name);
+      }
+    } finally {
+      directory.closeSync();
+    }
+    names.sort();
+    for (const name of names) {
+      if (relativePath === '' && name === '.git' && options.skipRootGit) continue;
+      visit(join(current, name), relativePath ? `${relativePath}/${name}` : name);
+    }
+  };
+  visit(root, '');
+  const snapshot: CoarsePayloadSnapshot = {
+    version: 2,
+    rootKind: rootStat.isSymbolicLink() ? 'symlink' : rootStat.isDirectory() ? 'directory' : 'file',
+    entryCount,
+    bytes,
+    digest: hash.digest('hex'),
+  };
+  assertCoarsePayloadSnapshot(snapshot);
+  return snapshot;
+}
+
+/** 产物的粗粒度快照：不读文件内容，允许硬链接。 */
+export function snapshotPayloadCoarse(
+  path: string,
+  options: { skipRootGit?: boolean } = {},
+): CoarsePayloadSnapshot {
+  return coarseScan(path, options);
+}
+
+export function verifyCoarsePayloadSnapshot(
+  path: string,
+  snapshot: CoarsePayloadSnapshot,
+  options: { skipRootGit?: boolean } = {},
+): void {
+  assertCoarsePayloadSnapshot(snapshot);
+  const actual = coarseScan(path, options);
+  if (
+    actual.digest !== snapshot.digest ||
+    actual.bytes !== snapshot.bytes ||
+    actual.entryCount !== snapshot.entryCount ||
+    actual.rootKind !== snapshot.rootKind
+  )
+    invalid('payload 与清理前快照不一致', path);
+}
+
+/** 按证据类型分派校验。 */
+export function verifyPayloadEvidence(
+  path: string,
+  evidence: PayloadEvidence,
+  options: { skipRootGit?: boolean } = {},
+): void {
+  if (isCoarsePayload(evidence)) verifyCoarsePayloadSnapshot(path, evidence, options);
+  else verifyPayloadSnapshot(path, evidence, options);
 }
