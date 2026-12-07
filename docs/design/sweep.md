@@ -476,6 +476,8 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 - `--tier regenerable` 时 `node_modules` 被回收。
 - 未开启 `regenerable_expensive` 时 Unity 的 `Library` 保留；开启后成为候选。
 - `mode: trash` 时文件出现在 `Trash/files` 且 `Trash/info` 有对应 `.trashinfo`，可从回收站恢复。
+- 产物 payload 用粗粒度证据（结构摘要 + 条目数 + 字节数）；`node_modules` 这类全硬链接、
+  几十万条目的目录可以正常回收与恢复。worktree payload 仍是逐文件完整快照（记录 `nlink`）。
 - 跨设备且无 `.Trash-<uid>` → `trash_unavailable`，文件仍在。
 - 显式配置 `mode: permanent` 后，`--auto` 不因旧授权字段缺省或为 false 而拒绝；其余门禁不变。
 - 部分失败 → `disposition: "partial"`，退出码 1，其余项照常完成。

@@ -30,9 +30,12 @@ import { GwmError } from './errors.js';
 import { isWithin, mountPoints } from './manifest.js';
 import { assertStateAncestors } from './state-dir.js';
 import {
-  assertPayloadSnapshot,
+  assertPayloadEvidence,
+  snapshotPayloadCoarse,
+  verifyPayloadEvidence,
   snapshotPayload,
   verifyPayloadSnapshot,
+  type CoarsePayloadSnapshot,
   type PayloadSnapshot,
 } from './sweep-payload.js';
 import {
@@ -459,7 +462,8 @@ export interface TrashBatchItem {
   adminArchive?: string;
   /** 副作用之前持久 pending；完整校验与 durable 记账后才 stored。旧条目不可推断为 stored。 */
   status?: 'pending' | 'stored' | 'uncertain';
-  payloadSnapshot?: PayloadSnapshot;
+  /** 产物用粗粒度证据（允许硬链接、不逐文件哈希）；worktree 用完整快照。 */
+  payloadSnapshot?: PayloadSnapshot | CoarsePayloadSnapshot;
   objectArchiveDigest?: { sha256: string; bytes: number };
 }
 
@@ -636,7 +640,7 @@ function validateManifest(
           item.objectArchiveBytes !== item.objectArchiveDigest.bytes))
     )
       fail();
-    if (item.payloadSnapshot !== undefined) assertPayloadSnapshot(item.payloadSnapshot);
+    if (item.payloadSnapshot !== undefined) assertPayloadEvidence(item.payloadSnapshot);
     if (item.status === 'stored' && item.payloadSnapshot === undefined) fail();
   }
   return manifest;
@@ -728,7 +732,10 @@ export function addToTrashBatch(
     privateError(batch.manifestPath, '移动源与清单原路径不匹配或包含回收站');
   const name = nextTrashItemName(batch, basename(target));
   const options = { skipRootGit: item.kind === 'worktree' };
-  const payloadSnapshot = snapshotPayload(target, options);
+  const payloadSnapshot =
+    item.kind === 'artifact'
+      ? snapshotPayloadCoarse(target, options)
+      : snapshotPayload(target, options);
   const entry: TrashBatchItem = { ...item, name, payloadSnapshot, status: 'pending' };
   batch.manifest.items.push(entry);
   // 唯一备份产生前必须已有 durable intent。此写入失败时源完全未移动。
@@ -754,7 +761,7 @@ export function addToTrashBatch(
     // 换"，不能证明"树没变"。而这一遍正是唯一能抓住"快照窗口内被并发改写"的门禁，
     // 去掉它会让坏备份被记成 `stored`、本轮继续删除，事后 restore 与 purge 双双
     // 拒绝——工具既恢复不了也清不掉。
-    verifyPayloadSnapshot(join(batch.filesDir, name), payloadSnapshot, options);
+    verifyPayloadEvidence(join(batch.filesDir, name), payloadSnapshot, options);
     entry.status = 'stored';
     writeManifest(batch);
     unlinkPrivateJson(pendingPath);
@@ -1077,7 +1084,7 @@ function verifyBatchPayloads(batch: TrashBatch): void {
   for (const item of batch.manifest.items) {
     if (item.status !== 'stored' || !item.payloadSnapshot)
       privateError(batch.manifestPath, 'pending/uncertain 或旧缺快照条目拒绝清理');
-    verifyPayloadSnapshot(join(batch.filesDir, item.name), item.payloadSnapshot, {
+    verifyPayloadEvidence(join(batch.filesDir, item.name), item.payloadSnapshot, {
       skipRootGit: item.kind === 'worktree',
     });
     if (item.objectArchive) {

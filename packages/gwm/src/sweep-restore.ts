@@ -3,9 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
+  copyFileSync,
   fchmodSync,
   fstatSync,
   fsyncSync,
+  chmodSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -27,9 +29,12 @@ import {
   objectArchivePath,
 } from './sweep-object-archive.js';
 import {
-  assertPayloadSnapshot,
+  assertPayloadEvidence,
+  isCoarsePayload,
   snapshotPayload,
-  verifyPayloadSnapshot,
+  verifyCoarsePayloadSnapshot,
+  verifyPayloadEvidence,
+  type CoarsePayloadSnapshot,
   type PayloadSnapshot,
 } from './sweep-payload.js';
 import { validAbsolutePath, validCommonIdentity, validItemName } from './sweep-private.js';
@@ -251,9 +256,11 @@ function validateManifest(batch: TrashBatch, item: TrashBatchItem): void {
   assertSafeAncestors(batch.filesDir);
   if (item.status !== 'stored' || !item.payloadSnapshot)
     invalid('缺少完整 stored 状态或清理前快照（旧批次不自动恢复）');
-  assertPayloadSnapshot(item.payloadSnapshot);
+  assertPayloadEvidence(item.payloadSnapshot);
   validateAuxiliary(batch, item);
   if (item.kind === 'worktree') {
+    if (isCoarsePayload(item.payloadSnapshot))
+      invalid('worktree 条目必须是完整快照，拒绝粗粒度证据');
     if (item.payloadSnapshot.rootKind !== 'directory') invalid('worktree payload 必须是目录');
     if (!item.originalOid || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(item.originalOid))
       invalid('没有合法的原提交');
@@ -466,17 +473,55 @@ function sameEntry(
     a.path === b.path &&
     a.kind === b.kind &&
     a.mode === b.mode &&
+    a.nlink === b.nlink &&
     a.size === b.size &&
     a.digest === b.digest &&
     a.link === b.link
   );
 }
+/**
+ * 粗粒度证据没有逐文件快照，但可以拿备份本身当参照：目标里出现的每个条目都必须在
+ * 备份里存在且类型/大小/权限一致，就证明目标只是备份的子集，认领是安全的。
+ */
+function verifyPartialCoarseTarget(target: string, source: string): void {
+  const walk = (current: string, relativePath: string): void => {
+    const stat = lstatSync(current);
+    const mirror = relativePath ? join(source, relativePath) : source;
+    const other = lstatSync(mirror, { throwIfNoEntry: false });
+    if (!other) invalid('目标有新增内容，拒绝自动认领或覆盖', current);
+    const kind = stat.isSymbolicLink() ? 'symlink' : stat.isDirectory() ? 'directory' : 'file';
+    const otherKind = other.isSymbolicLink()
+      ? 'symlink'
+      : other.isDirectory()
+        ? 'directory'
+        : 'file';
+    if (kind !== otherKind) invalid('目标内容与备份不同，拒绝自动认领或覆盖', current);
+    if (
+      kind !== 'directory' &&
+      (stat.size !== other.size || (stat.mode & 0o7777) !== (other.mode & 0o7777))
+    )
+      invalid('目标内容与备份不同，拒绝自动认领或覆盖', current);
+    if (kind !== 'directory') return;
+    for (const name of readdirSync(current).sort())
+      walk(join(current, name), relativePath ? `${relativePath}/${name}` : name);
+  };
+  walk(target, '');
+}
+
 function verifyPartialTarget(
   target: string,
-  snapshot: PayloadSnapshot,
+  snapshot: PayloadSnapshot | CoarsePayloadSnapshot,
   kind: TrashBatchItem['kind'],
   complete = false,
+  source?: string,
 ): void {
+  if (isCoarsePayload(snapshot)) {
+    // 已完成的目标必须与快照完全一致；部分目标退化为"备份的子集"校验。
+    if (complete || source === undefined)
+      verifyCoarsePayloadSnapshot(target, snapshot, { skipRootGit: kind === 'worktree' });
+    else verifyPartialCoarseTarget(target, source);
+    return;
+  }
   const actual = snapshotPayload(target, { skipRootGit: kind === 'worktree' });
   const expected = new Map(snapshot.entries.map(entry => [entry.path, entry]));
   if (
@@ -513,6 +558,7 @@ function canResume(
   target: string,
   mode: RestoreMode,
   budget: ScanBudget,
+  source: string,
 ): boolean {
   if (!boundRecord(previous, item, target, mode) || !present(target)) return false;
   const stat = lstatSync(target);
@@ -531,6 +577,7 @@ function canResume(
     item.payloadSnapshot!,
     item.kind,
     previous.phase === 'committed' || previous.phase === 'cleanup_pending',
+    source,
   );
   return true;
 }
@@ -662,7 +709,9 @@ function evaluateItem(
   }
   if (!result.hasBackup) return blocked('payload_missing', '回收站缺少源备份');
   try {
-    verifyPayloadSnapshot(source, item.payloadSnapshot!, { skipRootGit: item.kind === 'worktree' });
+    verifyPayloadEvidence(source, item.payloadSnapshot!, {
+      skipRootGit: item.kind === 'worktree',
+    });
   } catch (error) {
     return blocked('payload_changed', errorText(error));
   }
@@ -729,7 +778,8 @@ function evaluateItem(
   }
   if (present(target)) {
     try {
-      if (canResume(previous, item, target, mode, new ScanBudget())) result.resume = true;
+      if (canResume(previous, item, target, mode, new ScanBudget(), payloadPath(batch, item)))
+        result.resume = true;
       else result.problems.push('target_exists');
     } catch (error) {
       result.problems.push('resume_unverifiable');
@@ -952,6 +1002,62 @@ function copyMissing(
   }
   syncDirectory(dirname(target));
 }
+
+/**
+ * 粗粒度证据（产物条目）的恢复：整树复制，保留符号链接与权限，源备份保持不动。
+ *
+ * 产物没有逐文件快照，因此不做"已有目标逐文件比对"，只接受两种情况：目标不存在
+ * （整树复制后按快照校验），或目标已与快照完全一致（重复恢复幂等）。目标有任何
+ * 其它内容一律拒绝，绝不覆盖。
+ */
+function copyMissingCoarse(
+  source: string,
+  target: string,
+  snapshot: CoarsePayloadSnapshot,
+  rootCreated: () => void,
+): void {
+  const copy = (from: string, to: string, root: boolean): void => {
+    assertSafeAncestors(dirname(to));
+    const stat = lstatSync(from);
+    const kind = stat.isSymbolicLink() ? 'symlink' : stat.isDirectory() ? 'directory' : 'file';
+    const existing = lstatSync(to, { throwIfNoEntry: false });
+    if (existing) {
+      // 已存在的内容必须与备份一致，否则拒绝（绝不覆盖用户内容）。
+      const existingKind = existing.isSymbolicLink()
+        ? 'symlink'
+        : existing.isDirectory()
+          ? 'directory'
+          : 'file';
+      if (
+        existingKind !== kind ||
+        (kind !== 'directory' &&
+          (existing.size !== stat.size || (existing.mode & 0o7777) !== (stat.mode & 0o7777)))
+      )
+        invalid('目标有新增/不同内容，拒绝自动认领或覆盖', to);
+      if (kind === 'directory')
+        for (const name of readdirSync(from).sort()) copy(join(from, name), join(to, name), false);
+      return;
+    }
+    if (kind === 'symlink') {
+      symlinkSync(readlinkSync(from), to);
+      return;
+    }
+    if (kind === 'directory') {
+      mkdirSync(to, { mode: stat.mode & 0o7777 });
+      if (root) rootCreated();
+      for (const name of readdirSync(from).sort()) copy(join(from, name), join(to, name), false);
+      // 目录权限在子项写完后再收紧，避免只读目录挡住复制。
+      chmodSync(to, stat.mode & 0o7777);
+      return;
+    }
+    copyFileSync(from, to, constants.COPYFILE_EXCL);
+    chmodSync(to, stat.mode & 0o7777);
+  };
+  copy(source, target, true);
+  syncDirectory(dirname(target));
+  verifyCoarsePayloadSnapshot(target, snapshot);
+}
+
 function skipped(item: RestorePlanItem, reason: string): RestoreItemResult {
   return {
     itemId: item.itemId,
@@ -1051,11 +1157,11 @@ export function executeRestore(input: ExecuteRestoreInput): RestoreOutcome {
       authorize(plan.roots, item.originalPath, batch, store);
       authorize(plan.roots, target, batch, store);
       validateManifest(batch, entry);
-      verifyPayloadSnapshot(source, entry.payloadSnapshot!, {
+      verifyPayloadEvidence(source, entry.payloadSnapshot!, {
         skipRootGit: item.kind === 'worktree',
       });
       const previous = journal.items.find(record => record.itemId === item.itemId);
-      const resumed = item.resume && canResume(previous, entry, target, mode, budget);
+      const resumed = item.resume && canResume(previous, entry, target, mode, budget, source);
       if (present(target) && !resumed) {
         results.push(skipped(item, 'needs_decision'));
         continue;
@@ -1087,6 +1193,8 @@ export function executeRestore(input: ExecuteRestoreInput): RestoreOutcome {
         store.write(journal);
       };
       if (item.kind === 'worktree') {
+        // validateManifest 已保证 worktree 条目是完整快照；这里收窄类型供逐文件操作使用。
+        const worktreeSnapshot = entry.payloadSnapshot as PayloadSnapshot;
         let facts = inspectWorktree(entry, budget);
         if (!facts.originalOidExists) {
           if (mode !== 'detached' || !entry.objectArchive || !entry.objectArchiveDigest)
@@ -1128,7 +1236,7 @@ export function executeRestore(input: ExecuteRestoreInput): RestoreOutcome {
               journal.items.find(candidate => candidate.itemId === item.itemId)!.targetIdentity
             )
               invalid('新目标身份变化', target);
-            fchmodSync(rootFd, entry.payloadSnapshot!.entries[0]!.mode);
+            fchmodSync(rootFd, worktreeSnapshot.entries[0]!.mode);
             fsyncSync(rootFd);
           } finally {
             closeSync(rootFd);
@@ -1145,11 +1253,13 @@ export function executeRestore(input: ExecuteRestoreInput): RestoreOutcome {
         verifyPartialTarget(target, entry.payloadSnapshot!, 'worktree');
         git(target, ['read-tree', entry.originalOid!], budget);
       }
-      copyMissing(source, target, entry.payloadSnapshot!, item.kind, rootCreated);
-      verifyPayloadSnapshot(source, entry.payloadSnapshot!, {
+      if (isCoarsePayload(entry.payloadSnapshot!))
+        copyMissingCoarse(source, target, entry.payloadSnapshot!, rootCreated);
+      else copyMissing(source, target, entry.payloadSnapshot!, item.kind, rootCreated);
+      verifyPayloadEvidence(source, entry.payloadSnapshot!, {
         skipRootGit: item.kind === 'worktree',
       });
-      verifyPayloadSnapshot(target, entry.payloadSnapshot!, {
+      verifyPayloadEvidence(target, entry.payloadSnapshot!, {
         skipRootGit: item.kind === 'worktree',
       });
       if (item.kind === 'worktree') {

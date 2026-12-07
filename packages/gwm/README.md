@@ -180,6 +180,9 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
   使用本地已有引用，无法证明的跳过；`--auto` 拒绝 `--offline`。
 - **体积按已分配块统计**（`st_blocks * 512`，`du` 语义），同一候选内的硬链接按
   `(dev, ino)` 去重。
+- **硬链接可回收**：pnpm 的 `node_modules` 几乎全是到全局 store 的硬链接，回收站对
+  产物改用粗粒度证据（结构摘要 + 条目数 + 字节数），既不受逐文件哈希的时间/条目预算
+  限制，也不会把回收站清单撑到几百 MB。worktree 仍用逐文件完整快照。
 - **深度与预算可配**：`maxDepth`（仓库发现深度，默认 16）、`checkoutDepth`（进入
   checkout 后再下探的层数，默认 2）、`artifactDepth`（产物遍历深度，默认 3）；
   `limits`/`repositoryLimits`/`sizeLimits` 三层预算彼此独立。
