@@ -188,6 +188,9 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
   `limits`/`repositoryLimits`/`sizeLimits` 三层预算彼此独立。
 - **删除前复核**：`clean` 不消费旧报告，自己在锁内重新完整扫描；每个候选再比一次
   `dev`/`ino`/`size`/`mtime`/`ctime` 元组并重跑全部门禁，任一变化跳过该项。
+- **单项失败不拖垮整轮**：移入回收站失败但源与回收站都未被改动时（典型是无权限的
+  目录），记该项失败并继续处理后续候选；只有可能已有副作用的失败才保留 pending 现场
+  并停止本轮。
 - **不碰机器级缓存**：pnpm store、Go mod cache、npm cache、Docker、AI 模型、Xcode
   都不在范围内——这类目录的 mtime 随时在被写，无法用于闲置判定。
 - **排除**：`.git`/`.hg`/`.svn`、回收站、`node_modules`/`.venv`、语言运行时、gwm 私有

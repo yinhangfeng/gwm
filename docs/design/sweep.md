@@ -481,6 +481,8 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 - 跨设备且无 `.Trash-<uid>` → `trash_unavailable`，文件仍在。
 - 显式配置 `mode: permanent` 后，`--auto` 不因旧授权字段缺省或为 false 而拒绝；其余门禁不变。
 - 部分失败 → `disposition: "partial"`，退出码 1，其余项照常完成。
+- 单项移入回收站失败但源与回收站均未改动 → 该项 `failed`，**本轮继续**；可能已有副作用
+  的失败才 `interrupted` 后续项并保留 pending 现场。
 - root 撞预算（`entry_limit` / `time_limit`）→ `disposition: "partial"`，但只把**中断点所在**的项目降级为 `scope_incomplete`；此前已完整扫过的项目仍是 `REMOVABLE`，可以被清理。
 
 ### 并发与调度

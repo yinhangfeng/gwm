@@ -767,6 +767,34 @@ export function addToTrashBatch(
     unlinkPrivateJson(pendingPath);
     return entry;
   } catch (error) {
+    // 判断这次失败到底有没有动过东西：rename 失败时源仍在，回收站里也不会出现目标。
+    // 这种情况没有任何副作用，可以把 pending 证据撤干净，让调用方安全地继续处理
+    // 后续候选——否则一个无权限的目录就能让整轮清理停摆。
+    const sourceIntact = lstatSync(target, { throwIfNoEntry: false }) !== undefined;
+    const payloadAbsent =
+      lstatSync(join(batch.filesDir, name), { throwIfNoEntry: false }) === undefined;
+    if (sourceIntact && payloadAbsent) {
+      const snapshot = [...batch.manifest.items];
+      batch.manifest.items = batch.manifest.items.filter(item => item.name !== name);
+      let rolledBack = false;
+      try {
+        writeManifest(batch);
+        rolledBack = true;
+      } catch {
+        // 撤回失败：恢复内存状态，按"可能已有副作用"处理。
+        batch.manifest.items = snapshot;
+      }
+      if (rolledBack) {
+        try {
+          unlinkPrivateJson(pendingPath);
+        } catch {
+          /* pending 可能尚未写入 */
+        }
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+          recoverableTrashFailure: true,
+        });
+      }
+    }
     entry.status = 'pending';
     // rename/final fsync 可能已生效：绝不删除源、payload或辅助存档。
     // 旧 durable 清单已包含 pending；若最终 rename 已可见则尽力恢复 pending。
@@ -782,6 +810,15 @@ export function addToTrashBatch(
     }
     throw error;
   }
+}
+
+/** 失败但源与回收站都没有被改动，调用方可以继续处理后续候选。 */
+export function isRecoverableTrashFailure(error: unknown): boolean {
+  return Boolean(
+    error &&
+    typeof error === 'object' &&
+    (error as { recoverableTrashFailure?: boolean }).recoverableTrashFailure,
+  );
 }
 
 /**

@@ -323,5 +323,7 @@ worktree：`not_a_worktree`、`worktrees_disabled`、`orphan_repository`、`dirt
 6. 不确定一律 `REVIEW`，永不 `REMOVABLE`。
 7. 整棵 worktree 回收仍要求独立显式配置 `worktrees.enabled: true`，`--worktrees` 只作
    未授权时的只读预览，不能替代这项配置。
-8. 单次删除不是事务：失败项如实报告，不回滚已成功项，不递归 `rm` 兜底。
+8. 单次删除不是事务：失败项如实报告，不回滚已成功项，不递归 `rm` 兜底。若某项移入
+   回收站失败但源与回收站都没被改动（例如无权限），本轮**继续**处理后续候选；只有可能
+   已有副作用的失败才保留 pending 现场并停止整轮。
 9. 回退同样不覆盖：目标存在就跳过，批次清单被篡改的条目一律拒绝。
