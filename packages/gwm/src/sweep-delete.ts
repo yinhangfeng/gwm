@@ -24,6 +24,7 @@ import { recoveryPendingReason, restoreJournalStore } from './sweep-restore-jour
 import {
   addToTrashBatch,
   createTrashBatchSet,
+  isRecoverableTrashFailure,
   purgeTrashBatches,
   removePermanently,
   trashRootsFor,
@@ -223,9 +224,9 @@ export function sweepDelete(input: SweepDeleteInput): SweepDeleteOutcome {
         reason: message,
         sizeBytes: candidate.sizeBytes,
       });
-      // A failed move/metadata write may have side effects. Preserve pending evidence
-      // and do not keep deleting other candidates or purge backups in this run.
-      stopReason = message;
+      // 只有"可能已有副作用"的失败才中断整轮：rename 失败且源完好时，回收站与源都
+      // 没被改动，继续处理后续候选是安全的。否则保留 pending 现场并停止本轮。
+      if (!isRecoverableTrashFailure(error)) stopReason = message;
     }
   }
 
