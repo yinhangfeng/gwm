@@ -478,6 +478,9 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 - `mode: trash` 时文件出现在 `Trash/files` 且 `Trash/info` 有对应 `.trashinfo`，可从回收站恢复。
 - 产物 payload 用粗粒度证据（结构摘要 + 条目数 + 字节数）；`node_modules` 这类全硬链接、
   几十万条目的目录可以正常回收与恢复。worktree payload 仍是逐文件完整快照（记录 `nlink`）。
+- `sizeBytes` 是 `du` 语义的已分配字节；`sharedBytes` 是其中 `nlink > 1` 的部分，删除候选
+  不会释放（store 等树外链接仍持有 inode）。报告必须同时给出两者，否则「已回收 N GB」
+  与 `df` 不符。空间真正回来要 purge 回收站 + `pnpm store prune`。
 - 跨设备且无 `.Trash-<uid>` → `trash_unavailable`，文件仍在。
 - 显式配置 `mode: permanent` 后，`--auto` 不因旧授权字段缺省或为 false 而拒绝；其余门禁不变。
 - 部分失败 → `disposition: "partial"`，退出码 1，其余项照常完成。

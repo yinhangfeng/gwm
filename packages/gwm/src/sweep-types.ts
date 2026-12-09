@@ -288,8 +288,16 @@ export interface SweepCandidate {
   /** 目录名或文件名，即命中的产物名。 */
   kind: string;
   tier: SweepTier;
-  /** 逻辑字节数（st_size 求和）。 */
+  /** 已分配字节数（`st_blocks * 512`，与 `du` 同语义）。 */
   sizeBytes: number;
+  /**
+   * 其中与树外硬链接共享的字节数。
+   *
+   * 硬链接指向同一个 inode：删除候选里的目录项只把 `nlink` 减 1。只要还有别的
+   * 链接（pnpm 全局 store 最典型）指向这些块，它们就不会被释放。因此
+   * `sizeBytes - sharedBytes` 才是"删了就能立刻回来"的部分。
+   */
+  sharedBytes: number;
   /** 是否完整测量（目录过大或不可读时为 false）。 */
   sizeComplete: boolean;
   /** 发现时的元组。 */
@@ -368,7 +376,10 @@ export interface SweepReport {
   tiers: SweepTier[];
   deleteMode: SweepMode;
   summary: {
+    /** 候选的 `du` 语义总体积。 */
     reclaimableBytes: number;
+    /** 其中与树外硬链接共享、删除候选本身不会释放的字节数。 */
+    sharedBytes: number;
     byTier: Record<SweepTier, number>;
     /** 本次报告里列出的项目数（`--all` 下等于扫描总数）。 */
     projects: number;

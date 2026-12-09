@@ -1340,6 +1340,7 @@ describe('sweep size accounting', () => {
     mkdirSync(target);
     expect(sweepInspectArtifact(target, new ScanBudget())).toEqual({
       bytes: 0,
+      sharedBytes: 0,
       complete: true,
       containsGit: false,
       gitScanComplete: true,

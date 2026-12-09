@@ -286,6 +286,19 @@ export function renderSweepReport(report: SweepReport): string {
       ? `将回收 ${amount}（${summary.candidates} 项，${scope}）`
       : `已回收 ${amount}（${summary.removed} 项，${scope}）`,
   );
+  // 硬链接共享的空间必须单独说清楚：`reclaimableBytes` 是 `du` 语义的占用，
+  // 但 pnpm 的 `node_modules` 几乎全是到全局 store 的硬链接——删掉目录项只把
+  // `nlink` 减 1，那些块在 store 里还在，一个字节都不会回来。不说明这一点，
+  // 用户会以为"已回收 60 GB"而 `df` 毫无变化。
+  const shared = summary.sharedBytes ?? 0;
+  if (shared > 0) {
+    const own = summary.reclaimableBytes - shared;
+    lines.push(
+      `  其中 ${formatSweepBytes(shared)} 与树外硬链接共享（pnpm store 等），` +
+        `删除本项不会释放；真正能立刻释放的是 ${formatSweepBytes(own)}`,
+    );
+    lines.push('    要让共享部分回到磁盘：先等回收站 purge，再跑 `pnpm store prune`');
+  }
   if (report.deletions?.length) {
     const removed = report.deletions.filter(item => item.disposition === 'removed').length;
     const skipped = report.deletions.filter(item => item.disposition === 'skipped');
@@ -803,6 +816,15 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
       report.summary.removed = outcome.removed;
       report.summary.errors += outcome.errors;
       report.summary.reclaimableBytes = outcome.reclaimedBytes;
+      // 执行后只统计**真正删掉的那些**候选的共享部分：跳过的候选没进回收站，
+      // 把它们算进来会让"共享"这个数字失去意义。
+      const removedPaths = new Set(
+        outcome.results.filter(item => item.disposition === 'removed').map(item => item.path),
+      );
+      report.summary.sharedBytes = report.projects
+        .flatMap(project => project.artifacts)
+        .filter(artifact => removedPaths.has(artifact.path))
+        .reduce((sum, artifact) => sum + (artifact.sharedBytes ?? 0), 0);
       report.summary.removedWorktrees = report.worktrees.removed;
       if (outcome.trashPruned) report.trashPruned = outcome.trashPruned;
       const failedWorktrees = report.worktrees.candidates.filter(
@@ -1498,6 +1520,13 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
         for (const item of purged) lines.push(`  ${item.batchId}（${item.items} 项）`);
         for (const item of failed)
           lines.push(`  失败 ${item.batchId}：${item.reason ?? 'unknown'}`);
+        // pnpm 的 node_modules 是到全局 store 的硬链接：purge 只删掉目录项，
+        // store 里那份还在，所以磁盘占用不会明显下降。真正释放要 prune store。
+        if (purged.length)
+          lines.push(
+            '如果这批里有 pnpm 安装的 node_modules，磁盘占用不会立刻下降：' +
+              '这些文件是到全局 store 的硬链接，还需要 `pnpm store prune` 才会真正释放。',
+          );
         deps.text(lines.join('\n'));
       }
     });

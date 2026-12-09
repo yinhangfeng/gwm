@@ -183,6 +183,10 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
 - **硬链接可回收**：pnpm 的 `node_modules` 几乎全是到全局 store 的硬链接，回收站对
   产物改用粗粒度证据（结构摘要 + 条目数 + 字节数），既不受逐文件哈希的时间/条目预算
   限制，也不会把回收站清单撑到几百 MB。worktree 仍用逐文件完整快照。
+- **硬链接共享的空间单独报告**：硬链接是多个目录项指向同一个 inode，删除目录项只把
+  `nlink` 减 1。pnpm 的 `node_modules` 删掉后那些块还在 store 里，**磁盘占用不会下降**。
+  所以报告用 `sharedBytes` 标出其中与树外链接共享的部分，并提示真正释放要等回收站
+  purge 之后跑 `pnpm store prune`。`sizeBytes - sharedBytes` 才是立刻能回来的量。
 - **深度与预算可配**：`maxDepth`（仓库发现深度，默认 16）、`checkoutDepth`（进入
   checkout 后再下探的层数，默认 2）、`artifactDepth`（产物遍历深度，默认 3）；
   `limits`/`repositoryLimits`/`sizeLimits` 三层预算彼此独立。
