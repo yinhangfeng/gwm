@@ -8,6 +8,7 @@ import {
   readFileSync,
   readlinkSync,
   readdirSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -31,16 +32,56 @@ import {
   type TrashBatchItem,
 } from '../sweep-trash.js';
 
-// All evidence is retained in the task checkout. No fixture uses real HOME or /tmp.
+// Fixtures live in the task checkout so evidence stays inspectable, never in real HOME or /tmp.
+// 通过的用例在 afterEach 里删除自己的目录；失败的保留现场供排查。
 const FIXTURES = resolve('.scratch/fix-mr6/engine');
+/** 每个用例创建过的 fixture；afterEach 负责回收。 */
+const created: string[] = [];
 function fixture(): string {
   mkdirSync(FIXTURES, { recursive: true, mode: 0o700 });
   const path = mkdtempSync(join(FIXTURES, 'case-'));
+  created.push(path);
   mkdirSync(join(path, 'home'), { mode: 0o700 });
   mkdirSync(join(path, 'tmp'), { mode: 0o700 });
   writeFileSync(join(path, 'gitconfig'), '', { mode: 0o600 });
   return path;
 }
+
+/**
+ * 递归删除 fixture。部分用例会把目录改成只读来测边界，`rmSync` 直接删不掉，
+ * 所以先自底向上把权限放开。
+ */
+function removeFixture(path: string): void {
+  if (resolve(path) === FIXTURES || !resolve(path).startsWith(`${FIXTURES}/`))
+    throw new Error(`拒绝清理 engine 命名空间之外的路径：${path}`);
+  const open = (dir: string): void => {
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      /* 已可写或已消失 */
+    }
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const child = join(dir, name);
+      let stat;
+      try {
+        stat = lstatSync(child);
+      } catch {
+        continue;
+      }
+      // 不跟随符号链接：fixture 里有指向外部目录的链接，删链接本身即可。
+      if (stat.isDirectory()) open(child);
+    }
+  };
+  open(path);
+  rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+}
+
 beforeEach(() => {
   const environment = fixture();
   vi.stubEnv('HOME', join(environment, 'home'));
@@ -51,7 +92,15 @@ beforeEach(() => {
   vi.stubEnv('GIT_CONFIG_GLOBAL', join(environment, 'gitconfig'));
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(context => {
+  vi.unstubAllEnvs();
+  const failed = context.task.result?.state === 'fail';
+  for (const path of created.splice(0)) {
+    // 失败用例保留现场：这些 fixture 就是为了能事后复现问题。
+    if (failed) continue;
+    removeFixture(path);
+  }
+});
 
 function git(root: string, cwd: string, args: string[]): string {
   // Resolve before Git deletion/prune/gc or any mutation: never operate outside this fixture.
