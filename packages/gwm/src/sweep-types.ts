@@ -29,7 +29,13 @@ export type SweepSkipReason =
   | 'trash_unavailable'
   | 'permission_denied'
   | 'scope_incomplete'
+  /**
+   * 被 `exclude` 或内置 fixture 规则排除。只用于"用户/规则主动排除"，
+   * 不要拿来表达"没有可删产物"——那会让报告把正常闲置项目说成被排除。
+   */
   | 'excluded'
+  /** 闲置达标，但项目内确实没有可回收产物。 */
+  | 'no_artifact'
   | 'tier_disabled'
   | 'bare_repository'
   | 'submodule'
