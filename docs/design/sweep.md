@@ -439,7 +439,7 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 }
 ```
 
-`skipReason` 取值集合固定（便于脚本判断）：`no_activity`、`clock_invalid`、`not_idle`、`tracked_content`、`not_ignored`、`contains_git_checkout`、`symlink_boundary`、`mount_boundary`、`nested_worktree`、`changed_since_scan`、`trash_unavailable`、`permission_denied`、`scope_incomplete`、`excluded`。
+`skipReason` 取值集合固定（便于脚本判断）：`no_activity`、`clock_invalid`、`not_idle`、`tracked_content`、`not_ignored`、`contains_git_checkout`、`symlink_boundary`、`mount_boundary`、`nested_worktree`、`changed_since_scan`、`trash_unavailable`、`permission_denied`、`scope_incomplete`、`excluded`、`no_artifact`。`excluded` 只用于配置/内置规则主动排除；闲置达标但无可回收产物是 `no_artifact`。
 
 ## 9. 验收
 

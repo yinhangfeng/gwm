@@ -398,7 +398,8 @@ function evaluateProject(
     reason,
     idleDays: refined.idleDays,
     lastActivity: refined.lastActivity,
-    ...(removable.length ? {} : { skipReason: 'excluded' as const }),
+    // 闲置达标但没有可回收产物，与"被 exclude 排除"是两回事，必须分开标注。
+    ...(removable.length ? {} : { skipReason: 'no_artifact' as const }),
     artifacts,
   };
 }

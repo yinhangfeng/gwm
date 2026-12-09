@@ -298,7 +298,10 @@ rename 保留链接，删除只减少引用计数，store 不受影响。代价�
 产物：`no_activity`、`clock_invalid`、`not_idle`、`tracked_content`、`not_ignored`、
 `contains_git_checkout`、`symlink_boundary`、`mount_boundary`、`nested_worktree`、
 `changed_since_scan`、`trash_unavailable`、`permission_denied`、`scope_incomplete`、
-`excluded`、`tier_disabled`、`bare_repository`、`submodule`、`unreadable`。
+`excluded`、`no_artifact`、`tier_disabled`、`bare_repository`、`submodule`、`unreadable`。
+
+`excluded` 只表示"被 `exclude` 或内置 fixture 规则主动排除"；项目闲置达标但里面没有
+可回收产物时是 `no_artifact`——这是正常结果，不是被排除。
 
 worktree：`not_a_worktree`、`worktrees_disabled`、`orphan_repository`、`dirty`、
 `detached_head`、`locked`、`prunable`、`nested_worktree`、`index_hidden_state`、
