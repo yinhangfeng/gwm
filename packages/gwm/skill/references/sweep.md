@@ -290,6 +290,18 @@ gwm sweep trash unprotect latest --yes          # 放弃一次中断的恢复，
 rename 保留链接，删除只减少引用计数，store 不受影响。代价是产物快照不记录文件内容，
 同尺寸的内容改写不会被发现（产物本身可再生成）。worktree 条目仍用逐文件完整快照。
 
+**硬链接与空间释放**：删除硬链接**不释放空间**，除非它是最后一个链接。pnpm 的
+`node_modules` 实测 94.9% 的文件是硬链接，所以「已回收 N GB」不等于 `df` 会增加 N GB。
+报告用 `summary.sharedBytes` 标出其中与树外链接共享的部分（`sizeBytes - sharedBytes`
+才是立刻能释放的量）。真正回到磁盘的路径是：
+
+1. 回收站到期 purge（删掉目录项，非硬链接的 5% 立即释放）
+2. `pnpm store prune`（清掉失去所有引用的 store 内容，这是大头）
+
+回收站里的 `node_modules` 仍然算作链接，所以第 1 步之前 store 里的对应内容不会被判定
+为孤儿。移入回收站再移回**仍然是硬链接**：同设备 `rename(2)` 只改目录项、不动 inode；
+只有跨设备移动才是 copy + unlink，会断掉链接。
+
 `--auto` 保留为隐藏的定时运行模式，使用已有机器配置直接执行。并发仍是单一机器级锁，
 后到者 `RESOURCE_BUSY` 并退出 0；连续失败后 24h 冷却期内 `--auto` 跳过。
 

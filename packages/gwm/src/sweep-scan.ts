@@ -183,6 +183,7 @@ export function sweepScan(input: SweepScanInput): SweepReport {
     deleteMode: input.config.mode,
     summary: {
       reclaimableBytes: candidates.reduce((sum, candidate) => sum + candidate.sizeBytes, 0),
+      sharedBytes: candidates.reduce((sum, candidate) => sum + candidate.sharedBytes, 0),
       byTier,
       projects: projects.length,
       scannedProjects: projects.length,
@@ -532,6 +533,7 @@ function collectArtifacts(
       path: candidate.path,
       relativePath: relative(projectPath, candidate.path),
       kind: candidate.name,
+      sharedBytes: 0,
       tier: candidate.tier,
       sizeBytes: 0,
       sizeComplete: false,
@@ -561,6 +563,7 @@ function collectArtifacts(
         relativePath,
         kind: candidate.name,
         tier: candidate.tier,
+        sharedBytes: 0,
         sizeBytes: 0,
         sizeComplete: false,
         stat,
@@ -588,6 +591,7 @@ function collectArtifacts(
     // 仓库预算逐项测完要十几秒。超预算时如实报告下界（`complete: false`）。
     let inspected: {
       bytes: number;
+      sharedBytes: number;
       complete: boolean;
       containsGit: boolean;
       gitScanComplete: boolean;
@@ -630,6 +634,7 @@ function collectArtifacts(
       kind: candidate.name,
       tier: candidate.tier,
       sizeBytes: measured.bytes,
+      sharedBytes: inspected.sharedBytes,
       sizeComplete: measured.complete,
       stat,
       status: 'REMOVABLE',

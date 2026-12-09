@@ -382,18 +382,48 @@ export function sweepInspectArtifact(
   root: string,
   budget = new ScanBudget(),
   gitBudget?: ScanBudget,
-): { bytes: number; complete: boolean; containsGit: boolean; gitScanComplete: boolean } {
+): {
+  bytes: number;
+  /**
+   * 其中**与树外硬链接共享**的已分配字节数。
+   *
+   * 硬链接是多个目录项指向同一个 inode：删掉候选里的目录项只把 `nlink` 减 1，
+   * 只要还有别的链接指向它（pnpm 的全局 store 就是典型），这些块一个都不会释放。
+   * 所以 `bytes` 是"du 语义的占用"，`sharedBytes` 是"删了也不一定回来的那部分"。
+   */
+  sharedBytes: number;
+  complete: boolean;
+  containsGit: boolean;
+  gitScanComplete: boolean;
+} {
   const stat = lstatSync(root, { throwIfNoEntry: false });
-  if (!stat) return { bytes: 0, complete: false, containsGit: false, gitScanComplete: false };
-  if (stat.isFile())
+  if (!stat)
     return {
-      bytes: allocatedBytes(stat),
+      bytes: 0,
+      sharedBytes: 0,
+      complete: false,
+      containsGit: false,
+      gitScanComplete: false,
+    };
+  if (stat.isFile()) {
+    const bytes = allocatedBytes(stat);
+    return {
+      bytes,
+      // 单个文件候选：硬链接说明它自己就是共享的。
+      sharedBytes: stat.nlink > 1 ? bytes : 0,
       complete: true,
       containsGit: false,
       gitScanComplete: true,
     };
+  }
   if (!stat.isDirectory())
-    return { bytes: 0, complete: false, containsGit: false, gitScanComplete: false };
+    return {
+      bytes: 0,
+      sharedBytes: 0,
+      complete: false,
+      containsGit: false,
+      gitScanComplete: false,
+    };
 
   // 体积预算与 `.git` 结论用**两个**预算、一次遍历。
   //
@@ -402,6 +432,7 @@ export function sweepInspectArtifact(
   // 预算耗尽后冻结计数、继续走完整棵树直到 `gitBudget`，一次遍历同时给出两个答案。
   const scanBudget = gitBudget ?? budget;
   let bytes = 0;
+  let sharedBytes = 0;
   let complete = true;
   let bytesFrozen = false;
   let gitScanComplete = true;
@@ -427,7 +458,7 @@ export function sweepInspectArtifact(
     // `.git` 在任意深度都拒绝：`npm install -e` 的 checkout、`.venv/src` 里的
     // 可编辑安装都靠这一条拦住。
     if (lstatSync(join(current, '.git'), { throwIfNoEntry: false }))
-      return { bytes, complete: false, containsGit: true, gitScanComplete: true };
+      return { bytes, sharedBytes, complete: false, containsGit: true, gitScanComplete: true };
     let entries: Dirent<Buffer>[];
     try {
       entries = readdirSync(current, {
@@ -456,7 +487,7 @@ export function sweepInspectArtifact(
         continue;
       }
       if (name === '.git')
-        return { bytes, complete: false, containsGit: true, gitScanComplete: true };
+        return { bytes, sharedBytes, complete: false, containsGit: true, gitScanComplete: true };
       const child = join(current, name);
       let isDirectory = entry.isDirectory();
       let isSymlink = entry.isSymbolicLink();
@@ -473,7 +504,7 @@ export function sweepInspectArtifact(
       if (isSymlink) continue;
       if (isDirectory) {
         if (sweepLooksBare(current, name))
-          return { bytes, complete: false, containsGit: true, gitScanComplete: true };
+          return { bytes, sharedBytes, complete: false, containsGit: true, gitScanComplete: true };
         stack.push(child);
         continue;
       }
@@ -482,15 +513,20 @@ export function sweepInspectArtifact(
       if (!fileStat) continue;
       if (fileStat.nlink > 1) {
         const key = `${fileStat.dev}:${fileStat.ino}`;
+        // 同一 inode 在候选内出现多次时只计一次——`du` 语义。
         if (seenInodes.has(key)) continue;
         seenInodes.add(key);
+        // 树内重复已去重，剩下的 `nlink` 减 1 就是树外的链接数：
+        // 只要 `nlink > 1`，这个 inode 至少还有一份在候选之外（pnpm store 等），
+        // 删除候选不会释放这些块。
+        sharedBytes += allocatedBytes(fileStat);
       }
       bytes += allocatedBytes(fileStat);
     }
   }
   // `complete` 描述**体积**（可能是下界）；`gitScanComplete` 描述 `.git` 结论。
   // 只有整棵树的遍历在 `gitBudget` 内跑完，`gitScanComplete` 才为真。
-  return { bytes, complete, containsGit: false, gitScanComplete };
+  return { bytes, sharedBytes, complete, containsGit: false, gitScanComplete };
 }
 
 /**
