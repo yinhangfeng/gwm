@@ -17,7 +17,7 @@ gwm --cwd <project-dir> config init --preset default --local --dry-run --json
 gwm --cwd <project-dir> config add <url> --desc <description> --dry-run --json
 ```
 
-init default 的 aliases 为 git.example.com 空串与 github.com → github；目标存在默认 `CONFIG_EXISTS`，只有用户明确要求替换才 `--force`。config add 未提供字段保留旧值；重复 `--package` 替换包列表，省略保留，`--clear-packages` 显式清空，与 `--package` 互斥。
+init default 的内置 aliases 只有 `github.com` 一项（映射到 `github`）。发行版可以在包根放一个可选的 `preset.json`（只支持 `aliases`，例如 `{"aliases": {"<host>": ""}}`）追加自己的默认，`config init` 会把它合并进来——所以实际写出的 aliases 可能比内置默认多，判断默认值请读返回的 `config` 字段，不要假设只有 github。preset 格式错误直接报错，不会静默退化成内置默认。目标存在默认 `CONFIG_EXISTS`，只有用户明确要求替换才 `--force`。config add 未提供字段保留旧值；重复 `--package` 替换包列表，省略保留，`--clear-packages` 显式清空，与 `--package` 互斥。
 
 ```bash
 gwm config add <url> --package <package-a> --package <package-b> --dry-run --json
