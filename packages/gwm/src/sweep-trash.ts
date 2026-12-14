@@ -31,9 +31,10 @@ import { isWithin, mountPoints } from './manifest.js';
 import { assertStateAncestors } from './state-dir.js';
 import {
   assertPayloadEvidence,
-  snapshotPayloadCoarse,
-  verifyPayloadEvidence,
   snapshotPayload,
+  snapshotPayloadCoarse,
+  verifyCoarsePayloadSnapshot,
+  verifyPayloadEvidence,
   verifyPayloadSnapshot,
   type CoarsePayloadSnapshot,
   type PayloadSnapshot,
@@ -1218,11 +1219,14 @@ export function purgeTrashBatches(input: {
         const purging = join(dirname(batch.filesDir), `.purging-${name}`);
         if (lstatSync(purging, { throwIfNoEntry: false }))
           privateError(purging, 'purging 目标已存在，拒绝覆盖');
-        // 先对完整物理树取快照，连同根 .git/辅助目录检查 mount/hardlink/名字预算。
-        const whole = snapshotPayload(batch.filesDir);
+        // rename 前后要证明的是"整棵树没被改动"：mount 边界、跨设备节点、文件名编码、
+        // 条目与字节数这些结构事实。这里**不能**用逐文件哈希的全量快照——实测 18 GB /
+        // 3 万文件的批次会撞上 60 秒预算而永远清不掉，回收站只增不减。条目级的内容
+        // 完整性已由上面的 verifyBatchPayloads 校验过，所以整树用粗粒度摘要即可。
+        const whole = snapshotPayloadCoarse(batch.filesDir);
         renameSync(batch.filesDir, purging);
         fsyncPrivateDirectory(dirname(purging));
-        verifyPayloadSnapshot(purging, whole);
+        verifyCoarsePayloadSnapshot(purging, whole);
         removePermanently(purging);
         fsyncPrivateDirectory(dirname(purging));
         if (batch.infoPath) unlinkPrivateText(batch.infoPath);

@@ -246,6 +246,28 @@ describe('trash pending transaction and fail-closed purge', () => {
     expect(fs.existsSync(f.batch.filesDir)).toBe(false);
   });
 
+  it('purges a large batch without a whole-tree content snapshot', () => {
+    // 真实事故：18 GB / 3 万文件的批次到期后永远清不掉——purge 在 rename 前对整棵
+    // 物理树做逐文件哈希快照，撞上 60 秒预算后抛「payload 校验超过时间预算」，于是
+    // 回收站只增不减。逐条目的内容完整性已由 verifyBatchPayloads 校验过；rename 前后
+    // 需要证明的是"结构没变"，用粗粒度摘要即可，不必重新哈希整棵树。
+    const f = stored();
+    const realSnapshot = sweepPayload.snapshotPayload;
+    const spy = vi.spyOn(sweepPayload, 'snapshotPayload');
+    spy.mockImplementation((path, options) => {
+      // 只拦截整棵 filesDir 的全量快照；条目级校验走 verifyPayloadEvidence。
+      if (resolve(String(path)) === resolve(f.batch.filesDir))
+        throw Object.assign(new Error('payload 校验超过时间预算'), { code: 'PAYLOAD_INVALID' });
+      return realSnapshot(path, options);
+    });
+
+    const result = purge(f, true);
+
+    expect(result).toMatchObject({ removed: 1, errors: 0 });
+    expect(result.batches[0]?.disposition).toBe('purged');
+    expect(fs.existsSync(f.batch.filesDir)).toBe(false);
+  });
+
   it('reports retained unknown audit when purge callback refuses discard', () => {
     const f = stored();
     const { store } = journal(f, 'committed');
