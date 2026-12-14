@@ -12,6 +12,7 @@ import {
   type ConfigWriteOptions,
 } from './config.js';
 import { repoLocalPlacement } from './repo.js';
+import { resolveConfigPreset } from './preset.js';
 import { GwmError } from './errors.js';
 import type {
   CloneMode,
@@ -42,12 +43,6 @@ interface ConfigInitResult {
   overwritten: boolean;
   config: RepoManagerConfig;
 }
-
-const DEFAULT_PRESET_CONFIG: RepoManagerConfig = {
-  aliases: {
-    'github.com': 'github',
-  },
-};
 
 function assertRepoCategory(value: RepoCategory | undefined): void {
   if (value !== undefined && !VALID_CATEGORIES.has(value)) {
@@ -88,10 +83,8 @@ export function configInit(options: ConfigInitOptions = {}, startDir?: string): 
       });
     }
 
-    // 返回与落盘都使用新对象，避免调用方意外修改共享 preset 常量。
-    const config: RepoManagerConfig = {
-      aliases: { ...DEFAULT_PRESET_CONFIG.aliases },
-    };
+    // resolveConfigPreset 每次返回新对象，落盘与返回值不共享同一个 aliases。
+    const config: RepoManagerConfig = resolveConfigPreset();
     writeConfigFile(file, config, { ...options, startDir: startDir ?? options.startDir });
     return { file, preset, scope, overwritten: existed, config };
   });
