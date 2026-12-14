@@ -86,6 +86,12 @@ jobs:
             else
               echo "publishing ${pkg_name}@${RELEASE_VERSION} with dist-tag ${NPM_DIST_TAG}"
               pnpm --filter "${pkg_name}" publish --tag "$NPM_DIST_TAG" --no-git-checks
+              # fail-closed：pnpm 在部分 4xx（例如 trusted publisher 没配好导致 npm 回 404）
+              # 下仍会打印「Published package」，必须回读 registry 确认真的落库。
+              if ! npm view "${pkg_name}@${RELEASE_VERSION}" version >/dev/null 2>&1; then
+                echo "${pkg_name}@${RELEASE_VERSION} 未出现在 registry：发布失败（检查 trusted publisher / token 权限）" >&2
+                exit 1
+              fi
             fi
             index=$((index + 1))
           done
