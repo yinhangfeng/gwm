@@ -1,31 +1,48 @@
 name: Release
 
 # 打 tag 触发发布。tag 形如 v0.3.0（latest）或 v0.3.0-beta.0（beta dist-tag）。
+# workflow_dispatch 用于补建/重跑：指定一个已存在的 tag，发布步骤会跳过已发布的包，
+# 只补建 GitHub Release（不重新发布 npm）。
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的 tag（例如 v0.3.7）
+        required: true
+        type: string
+      notes:
+        description: Release 正文；省略时自动生成
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  # contents: write 用于创建 GitHub Release；创建工作交给 workflow，不在本地手动 gh。
+  contents: write
   # npm Trusted Publishing（OIDC）与 provenance 都依赖这个权限；不需要任何长期 token。
   id-token: write
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # 补跑时校验用的是输入 tag，而不是默认分支名。
+      CI_COMMIT_TAG: ${{ inputs.tag || github.ref_name }}
 
     steps:
       # 用事件里的不可变 SHA，而不是 ref 名：tag 在运行排队期间被移动时，
       # 否则会出现「发布的 tarball 来自 A、校验的源码是 B」的错位。
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          # 打 push：用事件里的不可变 SHA；补跑：checkout 指定 tag。
+          ref: ${{ inputs.tag || github.sha }}
           fetch-depth: 0
 
       - uses: actions/setup-node@v4
@@ -95,3 +112,23 @@ jobs:
             fi
             index=$((index + 1))
           done
+
+      # 由 workflow 创建 GitHub Release；重复触发时幂等跳过。
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG already exists; skipping"
+            exit 0
+          fi
+          if [ -n "${RELEASE_NOTES:-}" ]; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TAG" --notes "$RELEASE_NOTES"
+          else
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TAG" --generate-notes
+          fi
