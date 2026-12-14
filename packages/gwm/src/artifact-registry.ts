@@ -185,6 +185,13 @@ export const ARTIFACT_REGISTRY: readonly ArtifactSpec[] = [
     kind: 'directory',
     sweepTier: 'regenerable',
   },
+  // ---- 本地索引与工具状态 ----
+  // CodeGraph 在项目根生成的索引目录：删掉后下次索引时重建。
+  {
+    name: '.codegraph',
+    kind: 'directory',
+    sweepTier: 'regenerable',
+  },
   // ---- Python ----
   {
     name: '__pycache__',
