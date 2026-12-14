@@ -1,6 +1,6 @@
 {
   "name": "@vuact/gwm",
-  "version": "0.3.0",
+  "version": "0.3.6",
   "description": "Git Workspace Manager：按 host/owner/repo 定位与管理 git 仓库，支持 bare + worktree 与 plain 布局",
   "keywords": [
     "ai-agent",
