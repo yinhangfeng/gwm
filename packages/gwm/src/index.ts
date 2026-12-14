@@ -7,6 +7,7 @@ export * from './config.js';
 export * from './paths.js';
 export * from './repo.js';
 export * from './config-commands.js';
+export * from './preset.js';
 export { git, detectDefaultBranch, GitError } from './git.js';
 export { CORE_SKILL_DOC } from './skill-doc.js';
 export * from './skill-install.js';

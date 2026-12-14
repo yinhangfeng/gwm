@@ -612,7 +612,7 @@ export async function createProgram(): Promise<Command> {
   addJsonOption(
     config
       .command('init')
-      .description('显式初始化配置文件 preset；默认写入 HOME 全局配置')
+      .description('显式初始化配置文件；默认写入 HOME 全局配置，随包 preset.json 会并入默认值')
       .option('--preset <name>', '初始化模板：default', 'default')
       .option('--local', '写入当前目录最近的本地 .gwm-config.json')
       .option('--force', '覆盖已有配置文件')
