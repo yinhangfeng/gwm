@@ -296,7 +296,7 @@ Library  Saved  DerivedDataCache          # Unity：完整 reimport 是小时级
 ```
 node_modules  .venv  venv  env  .pixi  .gradle  Pods
 dist  .next  .nuxt  .output  .svelte-kit  .angular  .astro  .docusaurus  storybook-static  cdk.out
-.turbo  .nx  .parcel-cache  temp  *.tsbuildinfo
+.turbo  .nx  .parcel-cache  temp  *.tsbuildinfo  .codegraph
 target  zig-out  .zig-cache  .stack-work  dist-newstyle  _build
 __pycache__  .tox  .nox  .mypy_cache  .pytest_cache  .ruff_cache  .hypothesis
 coverage  .coverage  coverage.xml  coverage.out  *.coverprofile  htmlcov  .nyc_output
