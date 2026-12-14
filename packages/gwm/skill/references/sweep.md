@@ -1,6 +1,6 @@
 # gwm sweep（产物与闲置 worktree 回收）
 
-`gwm sweep` 是**机器级、显式 roots、cron 驱动**的清理入口，负责两件事：
+`gwm sweep` 是**机器级、显式 roots、可定时（`schedule` / `unschedule`）**的清理入口，负责两件事：
 
 1. **产物回收**：任意 Git 仓库里闲置且可再生成的构建产物（默认进回收站）。
 2. **整棵 linked worktree 回收**：闲置、干净、已推送的 worktree 目录与 Git 注册
@@ -278,7 +278,7 @@ gwm sweep trash unprotect latest --yes          # 放弃一次中断的恢复，
   **只用于审计与冷却，从不参与删除资格判定。**
 - `actions.log`：JSONL，每次删除前后各一行（`attempt` 然后 `done`/`skipped`/`failed`）。
   worktree 记录带 `action: "remove_worktree"`、`branch` 与 `remote` 证明。
-- `cron.log`：cron 的 stdout/stderr。
+- `cron.log`：定时后端的 stdout/stderr（crontab 与 launchd 都写这里）。
 - `restore/<batchId>/`：guard、journal 和保留的验证现场；显式 unprotect 标记 abandoned，保留历史审计。
 - `.gwm-object-validation/`：清理前对象验证现场；放在批次外，未知文件不自动删除。当前需人工确认后管理。
 
