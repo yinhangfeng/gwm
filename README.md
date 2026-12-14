@@ -4,15 +4,10 @@
 
 [English](README.en.md)
 
-```bash
-npm i -g @vuact/gwm
-
-gwm get acme/web --json                       # 定位或 clone，返回 primary
-gwm get acme/web --worktree feat/login        # 为分支开一个 worktree
-gwm status acme/web --worktree feat/login     # 看它现在在哪个分支、落后多少
-```
-
-## 它解决什么问题
+[![CI](https://github.com/yinhangfeng/gwm/actions/workflows/ci.yml/badge.svg)](https://github.com/yinhangfeng/gwm/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@vuact/gwm)](https://www.npmjs.com/package/@vuact/gwm)
+[![node](https://img.shields.io/node/v/@vuact/gwm)](https://www.npmjs.com/package/@vuact/gwm)
+[![license](https://img.shields.io/npm/l/@vuact/gwm)](LICENSE)
 
 同时维护多个仓库和多个分支时，麻烦的从来不是 `git clone`，而是**下次还要找得到**：
 
@@ -21,7 +16,53 @@ gwm status acme/web --worktree feat/login     # 看它现在在哪个分支、�
 - 开个任务分支，怎么不打断当前工作目录？
 - 一堆闲置的 worktree 和 `node_modules`，哪些能删？
 
-gwm 用 `host/owner/repo` 的固定布局管理仓库（默认 `~/.gwm/repos`），默认给你一个普通 Git primary 作为开发入口，需要隔离时用 branch worktree 或可切换分支的 slot worktree。所有 AI 常用命令都有稳定的 `--json` envelope 与错误码，便于 Agent 驱动。
+gwm 用 `host/owner/repo` 的固定布局管理仓库（默认 `~/.gwm/repos`），默认给你一个普通 Git primary 作为开发入口，需要隔离时用 branch worktree 或可切换分支的 slot worktree。所有面向自动化的命令都有稳定的 `--json` envelope 与错误码，便于脚本和 AI Agent 驱动。
+
+## 安装
+
+```bash
+npm i -g @vuact/gwm       # 需要 Node >= 24
+```
+
+装完可以顺手给本机的 AI Agent 注册引导 skill（可选）：
+
+```bash
+gwm skills install        # --scope user|project，--agent <name>，--dry-run 可预览
+```
+
+这一步调 [`vercel-labs/skills`](https://github.com/vercel-labs/skills)（`npx --yes skills add`）把随包的
+`skill/` 注册到各 agent 目录，**需要联网**。不想跑第三方 CLI 就手动装，效果一样——把包里的
+skill 目录复制到 agent 的 skills 目录即可，例如 Claude Code：
+
+```bash
+cp -r "$(npm root -g)/@vuact/gwm/skill" ~/.claude/skills/gwm
+```
+
+## 快速开始
+
+```bash
+gwm config set-default-host github.com --global   # 一次即可，之后 acme/web 这类简写可解析
+
+gwm get acme/web                        # 没有就 clone，有就返回本地路径
+gwm get acme/web --worktree feat/login  # 为分支开一个 worktree，不打断当前目录
+gwm status acme/web --worktree feat/login
+```
+
+```
+URL: git@github.com:acme/web.git
+Checkout: branch
+Branch: feat/login
+Upstream: origin/feat/login
+Ahead/behind: 2/0
+Primary: /Users/me/.gwm/repos/github/acme/web
+Repo root: /Users/me/.gwm/repos/github/acme/web
+Worktree: /Users/me/.gwm/repos/github/acme/web@feat__login
+Layout: OK
+Worktree registered: yes
+Dirty: no
+```
+
+所有仓库落在 `~/.gwm/repos/<host>/<owner>/<repo>`；不想用简写就直接给 `host/owner/repo` 或完整 URL。
 
 ## 主要能力
 
@@ -35,30 +76,32 @@ gwm 用 `host/owner/repo` 的固定布局管理仓库（默认 `~/.gwm/repos`）
 | 产物与闲置回收 | `gwm sweep`                               | 可再生成产物进回收站，整棵 worktree 需显式授权                |
 | 配置           | `gwm config` / `init`                     | 逐级向上发现 + 全局继承，写入前持锁校验                       |
 
-完整命令行说明见 [`packages/gwm/README.md`](packages/gwm/README.md)；给 AI Agent 的工作流 playbook 随包分发，`gwm skills get core` 按需加载。
+## 回收：产物与闲置 worktree（sweep）
 
-## 安装
+仓库和分支一多，真正占地的不是源码，而是**闲置项目里那些删了还能再生成的东西**：
+`node_modules`、`dist`、`target`、各种工具缓存，以及不再使用的 linked worktree。
 
 ```bash
-npm i -g @vuact/gwm     # Node >= 24
+gwm sweep scan   --root ~/code             # 只读预览：哪些项目闲置、能回收多少
+gwm sweep clean  --root ~/code             # 默认 dry-run，打印计划后退出
+gwm sweep clean  --root ~/code --yes       # 执行：产物移入回收站
+gwm sweep trash restore latest --yes       # 反悔：整批回退最近一次清理
+gwm sweep schedule --at 03:30              # 注册每日定时清理
 ```
 
-从源码开发见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+分档看的是**重建代价**，不是"是不是依赖目录"：几十秒就能装回来的（`node_modules`、
+`dist`、`.venv`、`target`）在默认档 `regenerable`；Unity 的 `Library`/`Saved` 这类需要
+重新 import 数小时的在 `regenerable_expensive`，必须显式开启。整棵 linked worktree 的
+回收是另一个开关（`worktrees.enabled`），默认关闭，只回收闲置、干净、已推送的。
 
-## 文档
+几个刻意的默认值：年龄未知一律不删、含 `.git` 的目录不会被当成产物、删除先经过回收站
+（默认保留 15 天）、`clean` 与 `scan` 共用同一套阈值——预览就是真实结果。
 
-- [仓库架构与开发规范](docs/architecture.md)
-- [产品需求文档](docs/gwm-prd.md)
-- [性能审查](docs/gwm-perf-review.md)
-- 设计文档：[worktree 布局](docs/design/worktree-layout.md) · [remove](docs/design/remove.md) · [sweep](docs/design/sweep.md) · [sweep 吸收 gc](docs/design/sweep-absorb-gc.md) · [回收站恢复协议](docs/design/restore-protocol.md)
+## 给 AI Agent 用
 
-## 仓库结构
-
-```text
-packages/gwm/      # @vuact/gwm，CLI 与 skill
-docs/              # 产品与设计文档
-tools/             # release 与 tag 校验脚本
-```
+- 命令都有 `--json`，输出稳定的 `{ ok, data, error }` envelope 与错误码，不用解析人类可读文本。
+- 随包分发的 playbook 按需加载：`gwm skills get core`，另有 `sweep` / `config` / `import` / `safety`。
+- 完整命令行说明见 [`packages/gwm/README.md`](packages/gwm/README.md)。
 
 ## License
 
