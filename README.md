@@ -40,11 +40,15 @@ cp -r "$(npm root -g)/@vuact/gwm/skill" ~/.claude/skills/gwm
 
 ## 快速开始
 
-```bash
-gwm config set-default-host github.com --global   # 一次即可，之后 acme/web 这类简写可解析
+把 `acme/web` 换成你有权限访问的仓库。简写使用 SSH，也可以传完整的 HTTPS URL。
 
-gwm get acme/web                        # 没有就 clone，有就返回本地路径
-gwm get acme/web --worktree feat/login  # 为分支开一个 worktree，不打断当前目录
+```bash
+mkdir -p ~/code
+cd ~/code
+gwm workspace init                                  # 初始化多仓库工作区
+
+gwm get acme/web                                     # 没有就 clone，有就返回本地路径
+gwm get acme/web --worktree feat/login --from HEAD    # 新建分支和 worktree，不打断主 checkout
 gwm status acme/web --worktree feat/login
 ```
 
@@ -52,17 +56,66 @@ gwm status acme/web --worktree feat/login
 URL: git@github.com:acme/web.git
 Checkout: branch
 Branch: feat/login
-Upstream: origin/feat/login
-Ahead/behind: 2/0
-Primary: /Users/me/.gwm/repos/github/acme/web
-Repo root: /Users/me/.gwm/repos/github/acme/web
-Worktree: /Users/me/.gwm/repos/github/acme/web@feat__login
+Upstream: none
+Ahead/behind: 0/0
+Primary: /Users/me/code/github/acme/web
+Repo root: /Users/me/code/github/acme/web
+Worktree: /Users/me/code/github/acme/web@feat__login
 Layout: OK
 Worktree registered: yes
 Dirty: no
 ```
 
-所有仓库落在 `~/.gwm/repos/<host>/<owner>/<repo>`；不想用简写就直接给 `host/owner/repo` 或完整 URL。
+不想设置默认 host，可以直接传 `host/owner/repo` 或完整的 Git URL。
+
+## 本地工作区布局
+
+gwm 按 `host/owner/repo` 存放仓库，分支 worktree 和 slot 与主 checkout 同级。默认存放根目录是 `~/.gwm/repos`，也可以用自己的工作目录，例如 `~/code`：
+
+```text
+~/code/
+├── .gwm-config.json         # 工作区配置
+├── AGENTS.md               # 跨仓库工作指南
+└── github/
+    └── yinhangfeng/
+        ├── gwm/             # 主 checkout
+        ├── gwm@feat__docs/   # 绑定 feat/docs 的 worktree
+        ├── gwm@@task/       # 可切换分支的 task slot
+        ├── vuact/
+        └── dsh-lab/
+```
+
+### 配置工作区根目录
+
+`gwm workspace init` 会在 `~/code` 生成 `.gwm-config.json` 和 `AGENTS.md`，只补缺失文件，不覆盖已有内容，也不会 clone 仓库。把 `~/code` 作为 Agent 会话的工作目录：它可以查阅多个仓库，再到目标 checkout 里修改和提交。
+
+新工作区的默认配置如下，不用在每个仓库里放一份：
+
+```json
+{
+  "root": true,
+  "cloneDir": ".",
+  "defaultHost": "github.com",
+  "aliases": { "github.com": "github" }
+}
+```
+
+- `cloneDir` 决定仓库放在哪；`.` 指配置文件所在的目录，也就是 `~/code`。
+- `root: true` 让工作区不继承上层目录或 HOME 的全局配置。
+- `defaultHost` 让 `yinhangfeng/gwm` 这样的简写补全为 GitHub 上的仓库。
+- `aliases` 把主机名 `github.com` 映射为本地的 `github/`，与 `gwm config init` 的内置预设一致。
+
+在 `~/code` 或其子目录执行 gwm，它会向上找到这份配置；也可以用 `gwm --cwd ~/code` 显式指定。
+
+### 用 alias 省掉目录层级
+
+路径别名只改变本地路径，不改变远端地址。把常用 group 的 `host/owner` 前缀设为空串，组别名会优先于主机别名：
+
+```bash
+gwm --cwd ~/code config set-alias github.com/yinhangfeng ''
+```
+
+这样 `~/code/github/yinhangfeng/gwm` 就变成 `~/code/gwm`，对应的 worktree 和 slot 也直接放在 `~/code` 下。如果不设组别名，只把 `github.com` 的别名设为空串，则保留 `yinhangfeng/` 这一层。建议在 clone 前配置；已有 checkout 不会自动搬迁。
 
 ## 主要能力
 

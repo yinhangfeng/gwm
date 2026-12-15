@@ -10,7 +10,9 @@ gwm --cwd <project-dir> config validate --json
 
 配置从 cwd 向上发现，再叠加 HOME 全局配置，近层优先。仓库归最近声明该 URL 的配置所有，未设置的路径字段再向外继承；仅全局声明的仓库沿用全局路径。本地 `root:true` 停止向上及全局加载，必须显式提供 cloneDir；全局 root 拒绝。相对 cloneDir 按配置文件目录解析，默认 `~/.gwm/repos`。以 path/show-chain 的 `configRoot/globalLoaded` 或 `stoppedByRoot` 确认边界。
 
-普通仓库命令不会自动创建配置。除 init 外，配置写命令默认写最近本地配置（没有则 cwd），`--global` 明确写 HOME；**init 兼容默认写 HOME**，项目初始化用 `--local`。所有写命令支持 `--dry-run`，返回 `file/config/effectiveConfig/dryRun`，预览校验后再确认执行。写入先验证整条有效配置链，再持配置文件锁原子替换；非法配置不覆盖原有效文件。symlink 配置写入和 dry-run 返回 `CONFIG_INVALID`，写入/回调前拒绝并保留链接及目标；只读发现仍可用，需显式编辑物理目标。
+用户要初始化多仓库工作区时，先用 `gwm --cwd <工作区目录> workspace init --dry-run --json` 确认目标和 `created` / `kept`，再执行同一命令去掉 `--dry-run`。它只在该目录补齐根配置与 `AGENTS.md`；已有配置不是合法的工作区根时，先检查布局，请用户明确调整，不覆盖。
+
+普通仓库命令不会自动创建配置。除 `config init` 外，`config` 写命令默认写最近本地配置（没有则 cwd），`--global` 明确写 HOME；**`config init` 兼容默认写 HOME**，项目初始化用 `--local`。所有写命令支持 `--dry-run`，返回 `file/config/effectiveConfig/dryRun`，预览校验后再确认执行。写入先验证整条有效配置链，再持配置文件锁原子替换；非法配置不覆盖原有效文件。symlink 配置写入和 dry-run 返回 `CONFIG_INVALID`，写入/回调前拒绝并保留链接及目标；只读发现仍可用，需显式编辑物理目标。
 
 ```bash
 gwm --cwd <project-dir> config init --preset default --local --dry-run --json

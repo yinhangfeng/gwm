@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,7 +20,7 @@ const cliEntry = fileURLToPath(new URL('../../dev-bin/gwm-src.mjs', import.meta.
 const roots: string[] = [];
 
 function makeRoot(prefix: string): string {
-  const root = mkdtempSync(join(tmpdir(), prefix));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   roots.push(root);
   mkdirSync(join(root, 'home'));
   return root;
@@ -66,6 +75,141 @@ function createManagedRepoWithRemote(root: string, remote: string): string {
   git(['commit', '-m', 'init'], { cwd: managedPath });
   return managedPath;
 }
+
+describe('workspace init', () => {
+  const defaults = {
+    root: true,
+    cloneDir: '.',
+    defaultHost: 'github.com',
+    aliases: { 'github.com': 'github' },
+  };
+
+  it('仅在 --cwd 指定目录初始化，子目录可发现，重入不改文件', () => {
+    const root = makeRoot('gwm-workspace-init-');
+    const workspace = join(root, 'workspace');
+    const child = join(workspace, 'child');
+    mkdirSync(child, { recursive: true });
+    const parentConfig = join(root, '.gwm-config.json');
+    const globalConfig = join(root, 'home', '.gwm-config.json');
+    const outer = '{ "cloneDir": "elsewhere" }\n';
+    writeFileSync(parentConfig, outer);
+    writeFileSync(globalConfig, outer);
+    const configFile = join(workspace, '.gwm-config.json');
+    const agentsFile = join(workspace, 'AGENTS.md');
+    const args = ['--cwd', workspace, 'workspace', 'init', '--json'];
+
+    const preview = runCli(root, [...args, '--dry-run']);
+    expect(preview.status).toBe(0);
+    expect(parseJson(preview.stdout)).toMatchObject({
+      ok: true,
+      data: { root: workspace, dryRun: true, created: [configFile, agentsFile], kept: [] },
+    });
+    expect(existsSync(configFile)).toBe(false);
+    expect(existsSync(agentsFile)).toBe(false);
+
+    const actual = runCli(root, args);
+    expect(actual.status).toBe(0);
+    expect(parseJson(actual.stdout)).toMatchObject({
+      ok: true,
+      data: { root: workspace, dryRun: false, created: [configFile, agentsFile], kept: [] },
+    });
+    expect(JSON.parse(readFileSync(configFile, 'utf8'))).toMatchObject(defaults);
+    expect(readFileSync(agentsFile, 'utf8')).toContain('gwm skills get core');
+    expect(existsSync(join(workspace, '.git'))).toBe(false);
+    expect(readFileSync(parentConfig, 'utf8')).toBe(outer);
+    expect(readFileSync(globalConfig, 'utf8')).toBe(outer);
+
+    const located = runCli(root, ['--cwd', child, 'path', 'acme/web', '--json']);
+    expect(located.status).toBe(0);
+    expect(parseJson(located.stdout).data).toMatchObject({
+      path: join(workspace, 'github', 'acme', 'web'),
+      configRoot: configFile,
+      globalLoaded: false,
+    });
+
+    const customizedGuide = '# 我的工作区指南\n';
+    writeFileSync(agentsFile, customizedGuide);
+    const repeat = runCli(root, args);
+    expect(repeat.status).toBe(0);
+    expect(parseJson(repeat.stdout).data).toMatchObject({
+      created: [],
+      kept: [configFile, agentsFile],
+    });
+    expect(readFileSync(agentsFile, 'utf8')).toBe(customizedGuide);
+  });
+
+  it.each(['config', 'guide'])('保留已有 %s，只补另一份文件', existing => {
+    const root = makeRoot('gwm-workspace-keep-');
+    const configFile = join(root, '.gwm-config.json');
+    const agentsFile = join(root, 'AGENTS.md');
+    const config = '{ "root": true, "cloneDir": ".", "defaultHost": "git.example.com" }\n';
+    const file = existing === 'config' ? configFile : agentsFile;
+    const content = existing === 'config' ? config : '# 已有指南\n';
+    writeFileSync(file, content);
+
+    const result = runCli(root, ['workspace', 'init', '--json']);
+    expect(result.status).toBe(0);
+    expect(parseJson(result.stdout).data).toMatchObject({
+      created: [existing === 'config' ? agentsFile : configFile],
+      kept: [file],
+    });
+    expect(readFileSync(file, 'utf8')).toBe(content);
+  });
+
+  it('已有配置不是工作区根时拒绝，不生成指南', () => {
+    const root = makeRoot('gwm-workspace-not-root-');
+    const config = join(root, '.gwm-config.json');
+    const content = '{ "cloneDir": "repos" }\n';
+    writeFileSync(config, content);
+
+    const result = runCli(root, ['workspace', 'init', '--json']);
+    expect(result.status).not.toBe(0);
+    expect(parseJson(result.stdout)).toMatchObject({
+      ok: false,
+      error: { code: 'CONFIG_ROOT_INVALID', details: { file: config } },
+    });
+    expect(readFileSync(config, 'utf8')).toBe(content);
+    expect(existsSync(join(root, 'AGENTS.md'))).toBe(false);
+  });
+
+  it('拒绝 HOME，避免把全局配置当作工作区配置', () => {
+    const root = makeRoot('gwm-workspace-home-');
+    const home = join(root, 'home');
+    const result = runCli(root, ['--cwd', home, 'workspace', 'init', '--json']);
+    expect(result.status).not.toBe(0);
+    expect(parseJson(result.stdout).error).toMatchObject({ code: 'CONFIG_ROOT_INVALID' });
+    expect(existsSync(join(home, '.gwm-config.json'))).toBe(false);
+    expect(existsSync(join(home, 'AGENTS.md'))).toBe(false);
+  });
+
+  it('遇到符号链接或目录时拒绝，不生成另一份文件', () => {
+    const root = makeRoot('gwm-workspace-collision-');
+    const config = join(root, '.gwm-config.json');
+    const agents = join(root, 'AGENTS.md');
+    const target = join(root, 'missing-config');
+    symlinkSync(target, config, 'file');
+
+    const result = runCli(root, ['workspace', 'init', '--json']);
+    expect(result.status).not.toBe(0);
+    expect(parseJson(result.stdout).error).toMatchObject({
+      code: 'PATH_COLLISION',
+      details: { file: config },
+    });
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(agents)).toBe(false);
+
+    const other = makeRoot('gwm-workspace-directory-');
+    const otherAgents = join(other, 'AGENTS.md');
+    mkdirSync(otherAgents);
+    const preview = runCli(other, ['workspace', 'init', '--dry-run', '--json']);
+    expect(preview.status).not.toBe(0);
+    expect(parseJson(preview.stdout).error).toMatchObject({
+      code: 'PATH_COLLISION',
+      details: { file: otherAgents },
+    });
+    expect(existsSync(join(other, '.gwm-config.json'))).toBe(false);
+  });
+});
 
 describe('final forced switch CLI regression', () => {
   it('invalid --force --from target returns one error and preserves staged and working bytes', () => {
