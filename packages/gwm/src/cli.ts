@@ -48,6 +48,7 @@ import { resolveImportSpecifier, resolvePackageName, type ResolveResult } from '
 import { installBundledSkill } from './skill-install.js';
 import { getSkillDoc } from './skill-doc.js';
 import type { CloneMode, RepoCategory, WorktreeEncoding } from './types.js';
+import { workspaceInit } from './workspace-init.js';
 
 interface JsonEnvelope<T> {
   ok: boolean;
@@ -146,6 +147,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'resolve',
   'worktree',
   'switch',
+  'workspace',
   'config',
   'skills',
   'help',
@@ -604,6 +606,24 @@ export async function createProgram(): Promise<Command> {
     };
     if (wantsJson(options)) outputJson(result);
     else console.log(result.path);
+  });
+
+  const workspace = program.command('workspace').description('多仓库工作区管理');
+  addJsonOption(
+    workspace
+      .command('init')
+      .description('在当前目录初始化多仓库工作区，保留已有配置和指南')
+      .option('--dry-run', '只校验并预览，不写入工作区'),
+  ).action((options: Record<string, unknown>) => {
+    const result = workspaceInit(process.cwd(), Boolean(options.dryRun));
+    if (wantsJson(options)) {
+      outputJson(result);
+      return;
+    }
+    if (result.created.length === 0) console.log(`工作区已就绪：${result.root}`);
+    for (const file of result.created)
+      console.log(`${result.dryRun ? '将创建' : '已创建'} ${file}`);
+    for (const file of result.kept) console.log(`保留 ${file}`);
   });
 
   // ---- 配置管理 ----

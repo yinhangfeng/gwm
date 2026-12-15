@@ -52,9 +52,19 @@ worktree/slot 互斥。`--from <start-point>` 表示新建目标分支，branch 
 
 ## 配置与布局
 
+```bash
+mkdir -p ~/code
+
+gwm --cwd ~/code workspace init --dry-run --json  # 预览
+
+gwm --cwd ~/code workspace init                  # 实际写入
+```
+
+`workspace init` 只在当前目录（或 `--cwd` 指定的目录）补齐 `.gwm-config.json` 和 `AGENTS.md`，不向上查找写入目标。新配置为 `root: true`、`cloneDir: "."`、`defaultHost: "github.com"`，别名复用 `config init` 的预设。已有普通文件保留，指向普通文件的 `AGENTS.md` 软链也保留。配置软链、无效的指南软链或目录占位返回 `PATH_COLLISION`；已有配置不是有效根配置，或目标同时是 HOME 全局配置（包括全局软链指向目标）时，需先手动调整。`--json` 返回 `root`、`dryRun`、`created` 和 `kept`；预览时 `created` 表示计划创建的路径。
+
 配置由 `--cwd` 固定的目录逐级向上发现，再叠加 HOME，全局默认 cloneDir 为 `~/.gwm/repos`。仓库归最近声明其 URL 的配置所有，缺失字段向外继承；仅全局声明的仓库保留全局路径。相对路径按配置文件目录解析。本地 root:true 阻断更上层与全局，必须自带 cloneDir，全局 root 拒绝。普通命令不自动写配置。
 
-写命令返回目标 file，`--dry-run` 预览 config 与 effectiveConfig；先完整校验再持配置锁原子写入。symlink 配置写入及 dry-run 返回 `CONFIG_INVALID`，回调前拒绝并保留链接/目标；只读发现仍支持，需显式编辑物理目标。一般默认最近本地配置，--global 才 HOME；**init 默认 HOME**，项目初始化用 --local。已有 init 文件需明确 --force。config add 省略字段保留旧值；--package 可重复并替换列表，--clear-packages 显式清空，不能同时提供。
+`config` 写命令返回目标 `file`，`--dry-run` 预览 `config` 与 `effectiveConfig`；先完整校验再持配置锁原子写入。通过 `config` 子命令尝试写入配置软链（含预览）会返回 `CONFIG_INVALID`，保留链接和目标；只读发现仍支持。`config` 写命令一般默认最近本地配置，`--global` 才写 HOME；**`config init` 默认写 HOME**，写本地用 `--local`，覆盖需明确 `--force`。config add 省略字段保留旧值；--package 可重复并替换列表，--clear-packages 显式清空，不能同时提供。
 
 standard（默认）：primary=`<repoRoot>`，branch=`<repoRoot>@<encoded>`，slot=`<repoRoot>@@<encoded>`。grouped：primary=`<repoRoot>/@main`，branch=`<repoRoot>/<encoded>`，slot=`<repoRoot>/@<encoded>`；slot main 保留。aliases 最长段前缀替换，空串省去命中层；同实际 cloneDir 内空串 aliases 必须是一条嵌套段链，同 key 值必须唯一。
 

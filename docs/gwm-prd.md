@@ -104,6 +104,7 @@ feat/login -> feat__login
 
 | 命令                                                               | 作用                                      |
 | ------------------------------------------------------------------ | ----------------------------------------- |
+| `gwm workspace init [--dry-run] [--json]`                          | 初始化当前多仓库工作区，补齐根配置和 Agent 指南 |
 | `gwm get <url>`                                                    | 获取或返回 primary                        |
 | `gwm get <url> --worktree <branch>`                                | 获取或返回 branch worktree                |
 | `gwm get <url> --worktree <branch> --from <base>`                  | 从已有 base 分支切出新 branch worktree    |

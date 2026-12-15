@@ -1,6 +1,6 @@
 ---
 name: gwm
-description: 用 gwm 定位、获取和刷新 Git 仓库，管理 AI 任务 worktree。查看/开发仓库（含短名、group/repo）、从 npm 包或 import 反查仓库、导入/导出清单、配置布局或处理 dirty/碰撞/清理时使用。也覆盖产物与闲置 worktree 回收（gwm sweep）与定时任务。
+description: 用 gwm 管理本地 Git 仓库。需要定位、获取或更新仓库时使用。
 allowed-tools: Bash(gwm:*)
 ---
 
@@ -22,7 +22,7 @@ gwm skills get core
 
 ## 按触发分支加载
 
-- 配置上下文、路径/alias/编码、packages 元数据或 skill 安装范围：`gwm skills get config`。
+- 初始化多仓库工作区、配置上下文、路径/alias/编码、packages 元数据或 skill 安装范围：`gwm skills get config`。
 - 导入现有 clone、清单、按配置批量 clone 或导出：`gwm skills get import`。
 - dirty/force、身份/布局碰撞、锁、slot 切换、删除或 prune：`gwm skills get safety`。
 - 产物回收、整棵闲置 worktree 回收、定时任务 schedule/unschedule、`~/.gwm-sweep.json`、sweep scan/clean/status/log：`gwm skills get sweep`。
