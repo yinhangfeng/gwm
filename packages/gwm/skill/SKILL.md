@@ -1,6 +1,6 @@
 ---
 name: gwm
-description: 用 gwm 初始化多仓库工作区，定位、获取和刷新 Git 仓库，管理 AI 任务 worktree。查看/开发仓库（含短名、group/repo）、从 npm 包或 import 反查仓库、导入/导出清单、配置布局或处理 dirty/碰撞/清理时使用。也覆盖产物与闲置 worktree 回收（gwm sweep）与定时任务。
+description: 用 gwm 管理本地 Git 仓库。需要定位、获取或更新仓库时使用。
 allowed-tools: Bash(gwm:*)
 ---
 
