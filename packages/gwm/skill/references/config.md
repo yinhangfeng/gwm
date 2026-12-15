@@ -12,7 +12,7 @@ gwm --cwd <project-dir> config validate --json
 
 用户要初始化多仓库工作区时，先用 `gwm --cwd <工作区目录> workspace init --dry-run --json` 确认目标和 `created` / `kept`，再执行同一命令去掉 `--dry-run`。它只在该目录补齐根配置与 `AGENTS.md`；已有配置不是合法的工作区根时，先检查布局，请用户明确调整，不覆盖。
 
-普通仓库命令不会自动创建配置。除 `config init` 外，`config` 写命令默认写最近本地配置（没有则 cwd），`--global` 明确写 HOME；**`config init` 兼容默认写 HOME**，项目初始化用 `--local`。所有写命令支持 `--dry-run`，返回 `file/config/effectiveConfig/dryRun`，预览校验后再确认执行。写入先验证整条有效配置链，再持配置文件锁原子替换；非法配置不覆盖原有效文件。symlink 配置写入和 dry-run 返回 `CONFIG_INVALID`，写入/回调前拒绝并保留链接及目标；只读发现仍可用，需显式编辑物理目标。
+普通仓库命令不会自动创建配置。除 `config init` 外，`config` 写命令默认写最近本地配置（没有则 cwd），`--global` 明确写 HOME；**`config init` 兼容默认写 HOME**，项目初始化用 `--local`。`config` 写命令支持 `--dry-run`，返回 `file/config/effectiveConfig/dryRun`，预览校验后再确认执行。写入先验证整条有效配置链，再持配置文件锁原子替换；非法配置不覆盖原有效文件。symlink 配置写入和 dry-run 返回 `CONFIG_INVALID`，写入/回调前拒绝并保留链接及目标；只读发现仍可用，需显式编辑物理目标。
 
 ```bash
 gwm --cwd <project-dir> config init --preset default --local --dry-run --json

@@ -1,23 +1,9 @@
-import { randomUUID } from 'node:crypto';
-import {
-  closeSync,
-  linkSync,
-  lstatSync,
-  openSync,
-  realpathSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join } from 'node:path';
-import {
-  CONFIG_FILE_NAME,
-  globalConfigPath,
-  mergeConfigs,
-  readConfigForEdit,
-  validateConfigShape,
-} from './config.js';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeAtomicText } from './atomic-write.js';
+import { CONFIG_FILE_NAME, readConfigForEdit, validateConfigWrite } from './config.js';
 import { GwmError, hasErrorCode } from './errors.js';
-import { canonicalPath, withOperationLock } from './operation-lock.js';
+import { withOperationLock } from './operation-lock.js';
 import { resolveConfigPreset } from './preset.js';
 
 const WORKSPACE_GUIDE = `# 多仓库工作区
@@ -29,44 +15,27 @@ const WORKSPACE_GUIDE = `# 多仓库工作区
 3. 参考仓库只读。改动前阅读目标仓库及相关子目录的 \`AGENTS.md\`（如有）；在选定的 checkout 中修改、测试和提交，需要隔离时在目标仓库创建 worktree。
 `;
 
-function hasRegularFile(file: string): boolean {
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return false;
-  if (!stat.isFile()) {
-    throw new GwmError('PATH_COLLISION', `目标不是普通文件：${file}`, { file });
-  }
-  return true;
-}
-
-/** Publish complete contents without replacing a file created after preflight. */
-function createFile(file: string, content: string, mode: number): void {
-  const temporary = join(dirname(file), `.gwm-init-${randomUUID()}.tmp`);
-  const fd = openSync(temporary, 'wx', mode);
-  try {
+function hasRegularFile(file: string, allowLinkedGuide = false): boolean {
+  const entry = lstatSync(file, { throwIfNoEntry: false });
+  if (!entry) return false;
+  if (entry.isFile()) return true;
+  if (allowLinkedGuide && entry.isSymbolicLink()) {
     try {
-      writeFileSync(fd, content, 'utf8');
-    } finally {
-      closeSync(fd);
+      if (statSync(file, { throwIfNoEntry: false })?.isFile()) return true;
+    } catch (error) {
+      if (!hasErrorCode(error) || !['ELOOP', 'ENOTDIR'].includes(error.code)) throw error;
     }
-    linkSync(temporary, file);
-  } finally {
-    unlinkSync(temporary);
   }
+  throw new GwmError('PATH_COLLISION', `目标不是可保留的普通文件：${file}`, { file });
 }
 
 export function workspaceInit(directory: string, dryRun: boolean) {
   const root = realpathSync(directory);
   const configFile = join(root, CONFIG_FILE_NAME);
   const agentsFile = join(root, 'AGENTS.md');
-  if (root === canonicalPath(dirname(globalConfigPath()))) {
-    throw new GwmError('CONFIG_ROOT_INVALID', '请选择 HOME 以外的目录作为工作区根', {
-      file: configFile,
-    });
-  }
-
   return withOperationLock(configFile, () => {
     const existingConfig = hasRegularFile(configFile);
-    const existingGuide = hasRegularFile(agentsFile);
+    const existingGuide = hasRegularFile(agentsFile, true);
     const config = existingConfig
       ? readConfigForEdit(configFile)
       : { ...resolveConfigPreset(), root: true, cloneDir: '.', defaultHost: 'github.com' };
@@ -77,8 +46,7 @@ export function workspaceInit(directory: string, dryRun: boolean) {
         { file: configFile },
       );
     }
-    validateConfigShape(config);
-    mergeConfigs([{ filePath: configFile, isGlobal: false, config }]);
+    validateConfigWrite(configFile, config, root);
 
     const created: string[] = [];
     const kept: string[] = [];
@@ -92,7 +60,7 @@ export function workspaceInit(directory: string, dryRun: boolean) {
       }
       if (!dryRun) {
         try {
-          createFile(file, content, mode);
+          writeAtomicText(file, content, mode, 'create');
         } catch (error) {
           const collision = hasErrorCode(error) && error.code === 'EEXIST';
           throw new GwmError(

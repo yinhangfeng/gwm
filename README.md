@@ -66,7 +66,7 @@ Worktree registered: yes
 Dirty: no
 ```
 
-不想设置默认 host，可以直接传 `host/owner/repo` 或完整的 Git URL。
+没有设置默认 host 时，首次获取未登记、未检出的仓库请传完整的 Git URL。`host/owner/repo` 可用于已经登记或在本地找到的仓库。
 
 ## 本地工作区布局
 

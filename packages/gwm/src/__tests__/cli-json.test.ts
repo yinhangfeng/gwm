@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -182,7 +183,58 @@ describe('workspace init', () => {
     expect(existsSync(join(home, 'AGENTS.md'))).toBe(false);
   });
 
-  it('遇到符号链接或目录时拒绝，不生成另一份文件', () => {
+  it.each([true, false])('拒绝全局配置链接的物理目标（目标已存在：%s）', existing => {
+    const root = makeRoot('gwm-workspace-global-link-');
+    const parent = join(root, 'outer');
+    const workspace = join(parent, 'workspace');
+    mkdirSync(workspace, { recursive: true });
+    const config = join(workspace, '.gwm-config.json');
+    const parentConfig = join(parent, '.gwm-config.json');
+    const homeConfig = join(root, 'home', '.gwm-config.json');
+    const original = '{ "root": true, "cloneDir": "." }\n';
+    writeFileSync(parentConfig, original);
+    if (existing) writeFileSync(config, original);
+    const redirect = join(root, 'config-link');
+    symlinkSync('outer/workspace/.gwm-config.json', redirect, 'file');
+    symlinkSync('../config-link', homeConfig, 'file');
+
+    for (const flags of [['--dry-run'], []]) {
+      const result = runCli(root, ['--cwd', workspace, 'workspace', 'init', '--json', ...flags]);
+      expect(result.status).not.toBe(0);
+      expect(parseJson(result.stdout).error).toMatchObject({
+        code: 'CONFIG_ROOT_INVALID',
+        details: { file: config },
+      });
+      expect(existsSync(config)).toBe(existing);
+      if (existing) expect(readFileSync(config, 'utf8')).toBe(original);
+      expect(readFileSync(parentConfig, 'utf8')).toBe(original);
+      expect(readlinkSync(homeConfig)).toBe('../config-link');
+      expect(existsSync(join(workspace, 'AGENTS.md'))).toBe(false);
+    }
+  });
+
+  it('保留指向普通文件的指南链接并补齐配置', () => {
+    const root = makeRoot('gwm-workspace-guide-link-');
+    const agents = join(root, 'AGENTS.md');
+    const target = join(root, 'CLAUDE.md');
+    const content = '# 已有指南\n';
+    writeFileSync(target, content);
+    symlinkSync('CLAUDE.md', agents, 'file');
+
+    for (const flags of [['--dry-run'], []]) {
+      const result = runCli(root, ['workspace', 'init', '--json', ...flags]);
+      expect(result.status).toBe(0);
+      expect(parseJson(result.stdout).data).toMatchObject({
+        created: [join(root, '.gwm-config.json')],
+        kept: [agents],
+      });
+      expect(existsSync(join(root, '.gwm-config.json'))).toBe(flags.length === 0);
+      expect(readlinkSync(agents)).toBe('CLAUDE.md');
+      expect(readFileSync(target, 'utf8')).toBe(content);
+    }
+  });
+
+  it('拒绝配置链接、悬空指南链接或目录，不生成另一份文件', () => {
     const root = makeRoot('gwm-workspace-collision-');
     const config = join(root, '.gwm-config.json');
     const agents = join(root, 'AGENTS.md');
@@ -208,6 +260,18 @@ describe('workspace init', () => {
       details: { file: otherAgents },
     });
     expect(existsSync(join(other, '.gwm-config.json'))).toBe(false);
+
+    const dangling = makeRoot('gwm-workspace-dangling-guide-');
+    const danglingGuide = join(dangling, 'AGENTS.md');
+    symlinkSync('missing.md', danglingGuide, 'file');
+    const refused = runCli(dangling, ['workspace', 'init', '--json']);
+    expect(refused.status).not.toBe(0);
+    expect(parseJson(refused.stdout).error).toMatchObject({
+      code: 'PATH_COLLISION',
+      details: { file: danglingGuide },
+    });
+    expect(readlinkSync(danglingGuide)).toBe('missing.md');
+    expect(existsSync(join(dangling, '.gwm-config.json'))).toBe(false);
   });
 });
 

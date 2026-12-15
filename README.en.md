@@ -66,7 +66,7 @@ Worktree registered: yes
 Dirty: no
 ```
 
-If you would rather not set a default host, pass `host/owner/repo` or a full Git URL instead.
+Without a default host, use the full Git URL the first time you fetch a repository that isn't configured or checked out locally. The `host/owner/repo` form works for repositories gwm already knows about.
 
 ## Local workspace layout
 
