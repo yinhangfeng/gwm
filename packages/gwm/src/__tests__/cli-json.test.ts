@@ -115,7 +115,11 @@ describe('workspace init', () => {
       data: { root: workspace, dryRun: false, created: [configFile, agentsFile], kept: [] },
     });
     expect(JSON.parse(readFileSync(configFile, 'utf8'))).toMatchObject(defaults);
-    expect(readFileSync(agentsFile, 'utf8')).toContain('gwm skills get core');
+    const guide = readFileSync(agentsFile, 'utf8');
+    expect(guide).toMatch(/^# Multi-repository workspace\n/);
+    expect(guide).toContain('gwm skills get core');
+    expect(guide).toContain('Confirm the target with the user before creating a worktree');
+    expect(guide).toContain("Put task files and artifacts in the owning repository's checkout.");
     expect(existsSync(join(workspace, '.git'))).toBe(false);
     expect(readFileSync(parentConfig, 'utf8')).toBe(outer);
     expect(readFileSync(globalConfig, 'utf8')).toBe(outer);

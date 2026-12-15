@@ -6,13 +6,31 @@ import { GwmError, hasErrorCode } from './errors.js';
 import { withOperationLock } from './operation-lock.js';
 import { resolveConfigPreset } from './preset.js';
 
-const WORKSPACE_GUIDE = `# 多仓库工作区
+const WORKSPACE_GUIDE = `# Multi-repository workspace
 
-本目录是 gwm 的工作区根；各仓库独立开发和提交。
+This directory is the workspace root, not the default target for code changes.
+Each repository has its own instructions, tests, and Git history.
 
-1. 需要定位、获取、刷新仓库或管理 worktree 时，先运行 \`gwm skills get core\`。
-2. 用 \`gwm --cwd <工作区根> path <repo-ref> --json\` 定位仓库。确认 \`cloned: true\` 后使用 \`data.path\`；尚未克隆时按核心工作流获取。
-3. 参考仓库只读。改动前阅读目标仓库及相关子目录的 \`AGENTS.md\`（如有）；在选定的 checkout 中修改、测试和提交，需要隔离时在目标仓库创建 worktree。
+## Find the right repository
+
+For repository or worktree operations, start with \`gwm skills get core\`.
+Use \`gwm --cwd <workspace-root>\` to keep the workspace context fixed, and
+use the checkout path reported by gwm. Confirm which repositories are in
+scope before editing; treat reference repositories as read-only.
+
+## Choose a checkout before editing
+
+Read the target repository's \`AGENTS.md\` and any instructions in the
+directories you will change. Prefer an isolated checkout for a new task.
+If the user hasn't chosen how to work, offer a new branch and worktree
+or reuse of a clean slot. Confirm the target with the user before creating a worktree
+or switching a slot, unless they already authorized that action. Preserve existing changes.
+
+## Keep work in the owning repository
+
+Put task files and artifacts in the owning repository's checkout.
+Run its tests and Git commands there. Reserve the workspace root for
+workspace configuration and explicitly shared materials.
 `;
 
 function hasRegularFile(file: string, allowLinkedGuide = false): boolean {
