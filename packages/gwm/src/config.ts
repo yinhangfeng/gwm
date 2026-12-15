@@ -1,18 +1,9 @@
-import {
-  existsSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-  renameSync,
-  unlinkSync,
-  statSync,
-  lstatSync,
-} from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, parse, resolve } from 'node:path';
-import { withOperationLock } from './operation-lock.js';
-import { GwmError } from './errors.js';
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
+import { writeAtomicText } from './atomic-write.js';
+import { canonicalPath, withOperationLock } from './operation-lock.js';
+import { GwmError, hasErrorCode } from './errors.js';
 import type {
   CloneMode,
   LoadedConfig,
@@ -492,6 +483,44 @@ export interface ConfigWriteOptions {
   onPreview?: (preview: ConfigWritePreview) => void;
 }
 
+/** 解析全局配置链接的目标，即使最后一段尚未创建。 */
+function prospectiveGlobalConfigPath(file: string): string | undefined {
+  const seen = new Set<string>();
+  for (;;) {
+    try {
+      const parent = realpathSync.native(dirname(file));
+      const path = join(parent, basename(file));
+      if (seen.has(path)) return undefined;
+      seen.add(path);
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return path;
+      const target = readlinkSync(path);
+      // 保留 target 中的 `..`，由文件系统解析它前面的目录链接。
+      file = isAbsolute(target) ? target : `${parent}${sep}${target}`;
+    } catch (error) {
+      if (hasErrorCode(error) && ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+}
+
+/** 按写入后的配置文件身份校验，再从实际上下文模拟发现链。 */
+export function validateConfigWrite(
+  file: string,
+  config: RepoManagerConfig,
+  startDir = dirname(file),
+): ResolvedConfig {
+  validateConfigShape(config);
+  const global = globalConfigPath();
+  const isGlobal =
+    isSamePath(file, global) ||
+    (config.root === true && prospectiveGlobalConfigPath(global) === canonicalPath(file));
+  const candidate = { filePath: file, isGlobal, config };
+  mergeConfigs([candidate]);
+  return mergeConfigs(discoverConfigs(startDir, candidate));
+}
+
 /** Validate the candidate in its actual discovery context before atomic replacement. */
 export function writeConfigFile(
   filePath: string,
@@ -507,34 +536,17 @@ export function writeConfigFile(
         { file },
       );
     }
-    validateConfigShape(config);
-    const isGlobal = isSamePath(file, globalConfigPath());
-    const candidate = { filePath: file, isGlobal, config };
-    mergeConfigs([candidate]);
-    // Discovery uses an in-memory candidate, never a temporary invalid on-disk config.
-    const chain = discoverConfigs(options.startDir ?? dirname(file), candidate);
-    const effectiveConfig = mergeConfigs(chain);
+    const effectiveConfig = validateConfigWrite(file, config, options.startDir);
     const preview = { file, dryRun: Boolean(options.dryRun), config, effectiveConfig };
     if (!options.dryRun) {
-      const temporary = join(dirname(file), `.${CONFIG_FILE_NAME}.${randomUUID()}.tmp`);
-      let created = false;
       try {
         const mode = existsSync(file) ? statSync(file).mode & 0o777 : 0o600;
-        writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, {
-          encoding: 'utf8',
-          flag: 'wx',
-          mode,
-        });
-        created = true;
-        renameSync(temporary, file);
-        created = false;
+        writeAtomicText(file, `${JSON.stringify(config, null, 2)}\n`, mode, 'replace');
       } catch (error) {
         throw new GwmError('CONFIG_WRITE_FAILED', `配置写入失败: ${file}`, {
           file,
           cause: error instanceof Error ? error.message : String(error),
         });
-      } finally {
-        if (created) unlinkSync(temporary);
       }
     }
     options.onPreview?.(preview);

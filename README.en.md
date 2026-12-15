@@ -40,11 +40,15 @@ cp -r "$(npm root -g)/@vuact/gwm/skill" ~/.claude/skills/gwm
 
 ## Quick start
 
-```bash
-gwm config set-default-host github.com --global   # one-time, lets `acme/web` resolve
+Replace `acme/web` with a repository you can access. The shorthand uses SSH; you can also pass a full HTTPS URL.
 
-gwm get acme/web                        # clone if missing, otherwise print the local path
-gwm get acme/web --worktree feat/login  # worktree for a branch, current tree untouched
+```bash
+mkdir -p ~/code
+cd ~/code
+gwm workspace init                                  # set up a multi-repo workspace
+
+gwm get acme/web                                     # clone if missing, otherwise print the local path
+gwm get acme/web --worktree feat/login --from HEAD    # create a branch and worktree, leaving the primary untouched
 gwm status acme/web --worktree feat/login
 ```
 
@@ -52,17 +56,66 @@ gwm status acme/web --worktree feat/login
 URL: git@github.com:acme/web.git
 Checkout: branch
 Branch: feat/login
-Upstream: origin/feat/login
-Ahead/behind: 2/0
-Primary: /Users/me/.gwm/repos/github/acme/web
-Repo root: /Users/me/.gwm/repos/github/acme/web
-Worktree: /Users/me/.gwm/repos/github/acme/web@feat__login
+Upstream: none
+Ahead/behind: 0/0
+Primary: /Users/me/code/github/acme/web
+Repo root: /Users/me/code/github/acme/web
+Worktree: /Users/me/code/github/acme/web@feat__login
 Layout: OK
 Worktree registered: yes
 Dirty: no
 ```
 
-Repositories live under `~/.gwm/repos/<host>/<owner>/<repo>`; if you would rather not set a default host, pass `host/owner/repo` or a full URL instead.
+Without a default host, use the full Git URL the first time you fetch a repository that isn't configured or checked out locally. The `host/owner/repo` form works for repositories gwm already knows about.
+
+## Local workspace layout
+
+gwm lays out repositories as `host/owner/repo`, with branch worktrees and slots next to the primary checkout. The default storage root is `~/.gwm/repos`, but you can use a directory of your own, such as `~/code`:
+
+```text
+~/code/
+├── .gwm-config.json         # workspace configuration
+├── AGENTS.md               # guidance for cross-repository work
+└── github/
+    └── yinhangfeng/
+        ├── gwm/             # primary checkout
+        ├── gwm@feat__docs/   # worktree for feat/docs
+        ├── gwm@@task/       # reusable task slot
+        ├── vuact/
+        └── dsh-lab/
+```
+
+### Configure the workspace root
+
+`gwm workspace init` creates `.gwm-config.json` and `AGENTS.md` in `~/code`, leaving existing files untouched. It does not clone any repositories. Open `~/code` as your agent's working directory so it can read across repositories and make changes in the target checkout.
+
+A new workspace starts with this configuration. You don't need a copy in each repository:
+
+```json
+{
+  "root": true,
+  "cloneDir": ".",
+  "defaultHost": "github.com",
+  "aliases": { "github.com": "github" }
+}
+```
+
+- `cloneDir` sets where repositories live. `.` is relative to the config file, so it means `~/code` here.
+- `root: true` stops the workspace from inheriting config from parent directories or your home directory.
+- `defaultHost` lets shorthand such as `yinhangfeng/gwm` resolve to a repository on GitHub.
+- `aliases` maps the host `github.com` to the local directory `github/`, just like the built-in preset used by `gwm config init`.
+
+Run gwm from `~/code` or a subdirectory to pick up this config, or use `gwm --cwd ~/code` explicitly.
+
+### Shorten paths with an alias
+
+An alias changes the local path, not the remote URL. A group alias takes precedence over a host alias, so set a frequently used group's `host/owner` prefix to an empty string:
+
+```bash
+gwm --cwd ~/code config set-alias github.com/yinhangfeng ''
+```
+
+This shortens `~/code/github/yinhangfeng/gwm` to `~/code/gwm`, with its worktrees and slots alongside it under `~/code`. If you set an empty alias only for `github.com`, the `yinhangfeng/` directory remains. Set aliases before cloning; existing checkouts are not moved automatically.
 
 ## Capabilities
 
