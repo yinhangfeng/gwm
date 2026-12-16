@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -718,6 +719,165 @@ describe('strict private manifest and journal data', () => {
     expect(recoveryPendingReason(f.state, f.batch.manifest.batchId)).toBeUndefined();
     expect(fs.existsSync(store.journalPath)).toBe(true);
   });
+});
+
+it('purges a batch whose stale pending item is gone from both sides', () => {
+  // 真实事故：12-07 一次「无法移入回收站」的干净失败留下了 pending 记录，
+  // 后来源目录被清理、回收站里也没有 payload——两边都不存在，却因为 pending
+  // 让整批 6.1 GB 永远 purge 不掉。两边都空时该记录只是陈旧证据，标 stale 即可。
+  const f = stored();
+  const manifest = JSON.parse(fs.readFileSync(f.batch.manifestPath, 'utf8'));
+  manifest.items[0].status = 'pending';
+  writeManifest(f.batch, manifest);
+  // `stored()` 已把源 rename 进批次，所以源本就不存在；再删掉 payload 就是"两边都空"。
+  expect(fs.existsSync(f.source)).toBe(false);
+  assertFixture(f.backup);
+  fs.rmSync(f.backup, { recursive: true, force: true });
+  // 真实的陈旧 pending 还带着 intent 文件，它同样属于"应存在的元数据"。
+  assertFixture(join(f.batch.filesDir, '.gwm-pending.json'));
+  fs.writeFileSync(
+    join(f.batch.filesDir, '.gwm-pending.json'),
+    JSON.stringify({
+      version: 1,
+      batchId: f.batch.manifest.batchId,
+      name: manifest.items[0].name,
+      sourceDigest: f.item.payloadSnapshot!.digest,
+    }),
+    { mode: 0o600 },
+  );
+
+  const result = purge(f, true);
+
+  expect(result).toMatchObject({ removed: 1, errors: 0 });
+  expect(result.batches[0]?.disposition).toBe('purged');
+});
+
+it('keeps the intent when it belongs to another pending item', () => {
+  // intent 是批次级的；只应在它指向的条目被归并成 stale 时撤掉。指向别的 pending
+  // 条目时仍有效，误删会让那条记录失去 durable 绑定。
+  const f = fixture();
+  const second = join(f.base, 'payload2');
+  fs.mkdirSync(second, { mode: 0o755 });
+  fs.writeFileSync(join(second, 'other.txt'), 'second unique bytes\n');
+  const first = addToTrashBatch(f.batch, f.source, { originalPath: f.source, kind: 'artifact' });
+  const other = addToTrashBatch(f.batch, second, { originalPath: second, kind: 'artifact' });
+  const manifest = JSON.parse(fs.readFileSync(f.batch.manifestPath, 'utf8'));
+  for (const item of manifest.items) item.status = 'pending';
+  writeManifest(f.batch, manifest);
+  // first 两边都空 → 可归并 stale
+  assertFixture(join(f.batch.filesDir, first.name));
+  fs.rmSync(join(f.batch.filesDir, first.name), { recursive: true, force: true });
+  // other 的源仍存在，且 intent 指向它
+  fs.mkdirSync(second, { mode: 0o755 });
+  fs.writeFileSync(join(second, 'other.txt'), 'second unique bytes\n');
+  const pendingPath = join(f.batch.filesDir, '.gwm-pending.json');
+  assertFixture(pendingPath);
+  fs.writeFileSync(
+    pendingPath,
+    JSON.stringify({
+      version: 1,
+      batchId: f.batch.manifest.batchId,
+      name: other.name,
+      sourceDigest: other.payloadSnapshot!.digest,
+    }),
+    { mode: 0o600 },
+  );
+
+  const result = purge(f, true);
+
+  expect(result.batches[0]).toMatchObject({
+    disposition: 'skipped',
+    reason: 'batch_pending_or_uncertain',
+  });
+  expect(fs.existsSync(pendingPath)).toBe(true);
+});
+
+it('does not reconcile stale pending before the batch expires', () => {
+  // 例行 purge 会遍历所有批次；未过期的批次不该被改写清单或删掉 intent。
+  const f = stored();
+  const manifest = JSON.parse(fs.readFileSync(f.batch.manifestPath, 'utf8'));
+  manifest.items[0].status = 'pending';
+  writeManifest(f.batch, manifest);
+  assertFixture(f.backup);
+  fs.rmSync(f.backup, { recursive: true, force: true });
+  const pendingPath = join(f.batch.filesDir, '.gwm-pending.json');
+  assertFixture(pendingPath);
+  fs.writeFileSync(
+    pendingPath,
+    JSON.stringify({
+      version: 1,
+      batchId: f.batch.manifest.batchId,
+      name: manifest.items[0].name,
+      sourceDigest: f.item.payloadSnapshot!.digest,
+    }),
+    { mode: 0o600 },
+  );
+  const before = fs.readFileSync(f.batch.manifestPath, 'utf8');
+
+  const result = purgeTrashBatches({
+    roots: [f.root],
+    now: NOW + 10_000,
+    retentionMs: 1_000_000_000,
+  });
+
+  expect(result.batches[0]).toMatchObject({
+    disposition: 'skipped',
+    reason: 'batch_pending_or_uncertain',
+  });
+  expect(fs.readFileSync(f.batch.manifestPath, 'utf8')).toBe(before);
+  expect(fs.existsSync(pendingPath)).toBe(true);
+});
+
+it('still refuses to purge a pending item whose source survives', () => {
+  // 源还在 = 可能只是记账没完成，数据仍在原处，必须保留现场交给人工。
+  const f = stored();
+  const manifest = JSON.parse(fs.readFileSync(f.batch.manifestPath, 'utf8'));
+  manifest.items[0].status = 'pending';
+  writeManifest(f.batch, manifest);
+  // 源还在原处：可能是记账没走完，数据仍在那里，不能当陈旧证据丢掉。
+  fs.mkdirSync(f.source, { mode: 0o755 });
+  fs.writeFileSync(join(f.source, 'saved.txt'), 'still here\n');
+
+  const result = purge(f, true);
+
+  expect(result.errors).toBe(0);
+  expect(result.batches[0]).toMatchObject({
+    disposition: 'skipped',
+    reason: 'batch_pending_or_uncertain',
+  });
+  expect(fs.existsSync(f.source)).toBe(true);
+  expect(fs.existsSync(f.backup)).toBe(true);
+});
+
+it('still verifies snapshots written before entries carried nlink', () => {
+  // 真实事故：给条目加 `nlink` 后，完整快照的 digest 是 `JSON.stringify(entries)`，
+  // 于是**所有历史清单都再也校验不过**——12-03 那个批次 703 个条目全部报
+  // 「payload 与清理前快照不一致」，既清不掉也恢复不了。
+  // 快照格式必须按自身 version 解释：v1 的 digest 不含 nlink。
+  const f = stored();
+  const current = sweepPayload.snapshotPayload(f.backup);
+  const legacyEntries = current.entries.map(({ nlink: _nlink, ...rest }) => rest);
+  const legacy = {
+    ...current,
+    version: 1 as const,
+    entries: legacyEntries,
+    digest: createHash('sha256').update(JSON.stringify(legacyEntries)).digest('hex'),
+  };
+
+  expect(() => sweepPayload.verifyPayloadSnapshot(f.backup, legacy)).not.toThrow();
+  // 内容真变了仍然要报错，不能为了兼容旧清单把校验放空。
+  fs.writeFileSync(join(f.backup, 'saved.txt'), 'tampered bytes\n');
+  expect(() => sweepPayload.verifyPayloadSnapshot(f.backup, legacy)).toThrow(/不一致/);
+});
+
+it('verifies version 1 snapshots whose digest covers nlink (0.3.2–0.3.8)', () => {
+  // 0.3.2 给条目加了 nlink 却没推进 version：那几版写出的完整快照是 version 1，
+  // 但 digest 覆盖 nlink。只按"v1 剔除 nlink"校验会让这一代清单全部失败。
+  const f = stored();
+  const current = sweepPayload.snapshotPayload(f.backup);
+  const legacy = { ...current, version: 1 as const };
+  expect(legacy.entries.some(entry => entry.nlink !== undefined)).toBe(true);
+  expect(() => sweepPayload.verifyPayloadSnapshot(f.backup, legacy)).not.toThrow();
 });
 
 it('rejects a payload modified while the full snapshot was being taken', () => {

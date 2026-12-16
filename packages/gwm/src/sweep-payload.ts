@@ -17,13 +17,22 @@ import { GwmError } from './errors.js';
 import { assertSafeAncestors, isWithin, mountPoints } from './manifest.js';
 
 export interface PayloadSnapshot {
-  version: 1;
+  /**
+   * 1 = digest 覆盖 `{path,kind,mode,size,digest,link}`；
+   * 2 = 额外覆盖 `nlink`。
+   *
+   * 版本必须随 digest 输入的变化一起前进：digest 是 `JSON.stringify(entries)` 的
+   * 哈希，多一个字段就换一个值。0.3.2 给条目加了 `nlink` 却仍写 `version: 1`，
+   * 结果**所有历史清单再也校验不过**（报「payload 与清理前快照不一致」），
+   * 既清不掉也恢复不了。校验必须按快照自身的 version 选投影。
+   */
+  version: 1 | 2;
   rootKind: 'file' | 'directory' | 'symlink';
   entries: {
     path: string;
     kind: 'file' | 'directory' | 'symlink';
     mode: number;
-    /** 硬链接数；pnpm 的 `node_modules` 几乎全是到全局 store 的硬链接。 */
+    /** 硬链接数；pnpm 的 `node_modules` 几乎全是到全局 store 的硬链接。仅 version 2。 */
     nlink?: number;
     size?: number;
     digest?: string;
@@ -59,8 +68,27 @@ function stable(a: Stats, b: Stats): boolean {
   );
 }
 
-function snapshotDigest(entries: PayloadSnapshot['entries']): string {
+const SNAPSHOT_VERSION = 2;
+
+function digestOf(entries: PayloadSnapshot['entries']): string {
   return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
+
+/**
+ * 快照摘要是否与条目一致。
+ *
+ * version 2 固定覆盖 `nlink`。version 1 有两代：≤0.3.1 的条目不含 `nlink`；
+ * 0.3.2–0.3.8 的条目带 `nlink` 且 digest 覆盖它（当时忘了推进 version）。
+ * 因此 v1 同时接受两个投影——只认其中一种，必有一代历史清单校验不过。
+ */
+function snapshotDigestMatches(
+  entries: PayloadSnapshot['entries'],
+  version: PayloadSnapshot['version'],
+  digest: string,
+): boolean {
+  if (version === 2) return digestOf(entries) === digest;
+  const withoutNlink = entries.map(({ nlink: _nlink, ...rest }) => rest);
+  return digestOf(entries) === digest || digestOf(withoutNlink) === digest;
 }
 
 /** Validate untrusted persisted snapshots before using them as integrity evidence. */
@@ -71,7 +99,7 @@ export function assertPayloadSnapshot(value: unknown): asserts value is PayloadS
     Object.keys(snapshot).some(
       key => !['version', 'rootKind', 'entries', 'digest', 'bytes'].includes(key),
     ) ||
-    snapshot.version !== 1 ||
+    (snapshot.version !== 1 && snapshot.version !== 2) ||
     !['file', 'directory', 'symlink'].includes(snapshot.rootKind) ||
     !Array.isArray(snapshot.entries) ||
     snapshot.entries.length === 0 ||
@@ -143,7 +171,7 @@ export function assertPayloadSnapshot(value: unknown): asserts value is PayloadS
     snapshot.entries[0]!.kind !== snapshot.rootKind ||
     (snapshot.rootKind !== 'directory' && snapshot.entries.length !== 1) ||
     bytes !== snapshot.bytes ||
-    snapshotDigest(snapshot.entries) !== snapshot.digest
+    !snapshotDigestMatches(snapshot.entries, snapshot.version, snapshot.digest)
   )
     invalid('payload 快照摘要或根节点无效');
 }
@@ -287,10 +315,10 @@ export function snapshotPayload(
   visit(root, '');
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const snapshot: PayloadSnapshot = {
-    version: 1,
+    version: SNAPSHOT_VERSION,
     rootKind: entries[0]!.kind,
     entries,
-    digest: snapshotDigest(entries),
+    digest: digestOf(entries),
     bytes,
   };
   assertPayloadSnapshot(snapshot);
@@ -305,7 +333,7 @@ export function verifyPayloadSnapshot(
   assertPayloadSnapshot(snapshot);
   const actual = snapshotPayload(path, options);
   if (
-    actual.digest !== snapshot.digest ||
+    !snapshotDigestMatches(actual.entries, snapshot.version, snapshot.digest) ||
     actual.bytes !== snapshot.bytes ||
     actual.rootKind !== snapshot.rootKind
   )
@@ -337,8 +365,14 @@ const MAX_COARSE_ENTRIES = 4_000_000;
 const MAX_COARSE_MS = 300_000;
 
 export function isCoarsePayload(value: unknown): value is CoarsePayloadSnapshot {
+  // 完整快照与粗粒度证据都用 version 2（前者多带 `nlink`，后者改结构），
+  // 所以必须按形状区分：粗粒度有 `entryCount`、没有逐条目 `entries`。
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as { version?: unknown; entries?: unknown; entryCount?: unknown };
   return (
-    Boolean(value) && typeof value === 'object' && (value as { version?: unknown }).version === 2
+    candidate.version === 2 &&
+    !Array.isArray(candidate.entries) &&
+    typeof candidate.entryCount === 'number'
   );
 }
 
