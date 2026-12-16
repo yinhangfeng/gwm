@@ -27,7 +27,7 @@
 ### 直接路径
 
 ```bash
-gwm remove /data00/home/yinhangfeng/work/acme/workspace@@change
+gwm remove ~/code/acme/workspace@@change
 gwm remove ./workspace@@change
 ```
 
@@ -179,8 +179,8 @@ git -C <primary> worktree list --porcelain
   "data": {
     "url": "git@git.example.com:acme/workspace.git",
     "checkoutKind": "slot",
-    "primary": "/data00/home/yinhangfeng/work/acme/workspace",
-    "worktree": "/data00/home/yinhangfeng/work/acme/workspace@@change",
+    "primary": "~/code/acme/workspace",
+    "worktree": "~/code/acme/workspace@@change",
     "branch": "feat/change-dev",
     "slot": "change",
     "dirty": false,

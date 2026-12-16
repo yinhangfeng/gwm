@@ -87,7 +87,7 @@ export function trashKind(platform = process.platform): TrashKind {
  * - freedesktop：`$XDG_DATA_HOME/Trash`，默认 `~/.local/share/Trash`
  * - macOS：`~/.Trash`
  *
- * 家目录本身常常是符号链接（例如 `/home/u -> /data00/home/u`）。这里先解析成
+ * 家目录本身常常是符号链接（例如 `/home/u -> /mnt/data/home/u`）。这里先解析成
  * 物理路径，否则后面的"祖先不得是 symlink"校验会把系统布局当成攻击而整体拒绝，
  * 让 `trash list`/`restore` 在这类机器上完全不可用。
  */
