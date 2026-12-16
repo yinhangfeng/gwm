@@ -478,6 +478,12 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 - `mode: trash` 时文件出现在 `Trash/files` 且 `Trash/info` 有对应 `.trashinfo`，可从回收站恢复。
 - 产物 payload 用粗粒度证据（结构摘要 + 条目数 + 字节数）；`node_modules` 这类全硬链接、
   几十万条目的目录可以正常回收与恢复。worktree payload 仍是逐文件完整快照（记录 `nlink`）。
+- 完整快照的 `version` 随 digest 输入前进：当前写 2（覆盖 `nlink`）。校验按快照自身的
+  version 选投影——version 1 同时接受「不含 `nlink`」（≤0.3.1）与「含 `nlink`」（0.3.2–0.3.8
+  忘了推进 version 的那一代）两个摘要，否则必有一代历史清单校验不过。
+- 陈旧 `pending` 归并只在批次到期（或显式指定批次）时进行：源与批次内 payload 都不存在
+  的 pending 条目标为 `stale`（保留审计记录），若批次级 intent 指向的正是被归并条目则一并
+  撤掉；源仍存在则维持 `batch_pending_or_uncertain` 拒绝清理。
 - `sizeBytes` 是 `du` 语义的已分配字节；`sharedBytes` 是其中 `nlink > 1` 的部分，删除候选
   不会释放（store 等树外链接仍持有 inode）。报告必须同时给出两者，否则「已回收 N GB」
   与 `df` 不符。空间真正回来要 purge 回收站 + `pnpm store prune`。

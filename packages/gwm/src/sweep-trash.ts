@@ -461,8 +461,13 @@ export interface TrashBatchItem {
   adminPath?: string;
   /** worktree 条目：批次内保存 admin 目录的相对路径。 */
   adminArchive?: string;
-  /** 副作用之前持久 pending；完整校验与 durable 记账后才 stored。旧条目不可推断为 stored。 */
-  status?: 'pending' | 'stored' | 'uncertain';
+  /**
+   * 副作用之前持久 pending；完整校验与 durable 记账后才 stored。
+   *
+   * `stale` 用于"源与批次内 payload 都不存在"的历史 pending：移动从未发生（或源已被
+   * 另行清理），没有任何数据可保护，也不该再阻塞整批 purge。旧条目不可推断为 stored。
+   */
+  status?: 'pending' | 'stored' | 'uncertain' | 'stale';
   /** 产物用粗粒度证据（允许硬链接、不逐文件哈希）；worktree 用完整快照。 */
   payloadSnapshot?: PayloadSnapshot | CoarsePayloadSnapshot;
   objectArchiveDigest?: { sha256: string; bytes: number };
@@ -600,7 +605,10 @@ function validateManifest(
       if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key]! < 0)) fail();
     }
     if (item.sizeComplete !== undefined && typeof item.sizeComplete !== 'boolean') fail();
-    if (item.status !== undefined && !['pending', 'stored', 'uncertain'].includes(item.status))
+    if (
+      item.status !== undefined &&
+      !['pending', 'stored', 'uncertain', 'stale'].includes(item.status)
+    )
       fail();
     if (item.originalOid !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.originalOid))
       fail();
@@ -1095,7 +1103,11 @@ export interface TrashPurgeResult {
  */
 function assertKnownBatchContents(batch: TrashBatch): void {
   assertBatchLayout(batch);
-  const expected = new Set([BATCH_MANIFEST, ...batch.manifest.items.map(item => item.name)]);
+  // stale 条目的 payload 本就不存在，不该计入"应存在的名字"。
+  const expected = new Set([
+    BATCH_MANIFEST,
+    ...batch.manifest.items.filter(item => item.status !== 'stale').map(item => item.name),
+  ]);
   for (const [namespace, key] of [
     ['.gwm-admin', 'adminArchive'],
     ['.gwm-objects', 'objectArchive'],
@@ -1117,9 +1129,40 @@ function assertKnownBatchContents(batch: TrashBatch): void {
     privateError(batch.filesDir, '批次含未知或缺失 payload/元数据，拒绝清理');
 }
 
+/**
+ * 把"源与批次内 payload 都不存在"的历史 pending 标为 stale。
+ *
+ * 旧版本在干净失败（rename 失败、源完好）时也会留下 pending 记录；如果那之后源被
+ * 另行清理，这条记录既没有数据可保护，又会让整批永远 purge 不掉。这里只在**两边都
+ * 空**时归并——源还在就说明可能只是记账没走完，必须保留现场。
+ */
+function reconcileStalePending(batch: TrashBatch): void {
+  const stale = batch.manifest.items.filter(
+    item =>
+      item.status === 'pending' &&
+      lstatSync(join(batch.filesDir, item.name), { throwIfNoEntry: false }) === undefined &&
+      lstatSync(item.originalPath, { throwIfNoEntry: false }) === undefined,
+  );
+  if (stale.length === 0) return;
+  for (const item of stale) item.status = 'stale';
+  writeManifest(batch);
+  // intent 是批次级的，只有它指向的条目确实被归并成 stale 时才撤掉；指向别的
+  // pending 条目时那份 intent 仍有效，误删会让那条记录失去 durable 绑定。
+  const pendingPath = join(batch.filesDir, BATCH_PENDING);
+  const intent = readPrivateJson(pendingPath);
+  if (
+    isRecord(intent) &&
+    typeof intent.name === 'string' &&
+    stale.some(item => item.name === intent.name)
+  )
+    unlinkPrivateJson(pendingPath);
+}
+
 function verifyBatchPayloads(batch: TrashBatch): void {
   assertKnownBatchContents(batch);
   for (const item of batch.manifest.items) {
+    // stale 条目两边都不存在，没有 payload 可校验。
+    if (item.status === 'stale') continue;
     if (item.status !== 'stored' || !item.payloadSnapshot)
       privateError(batch.manifestPath, 'pending/uncertain 或旧缺快照条目拒绝清理');
     verifyPayloadEvidence(join(batch.filesDir, item.name), item.payloadSnapshot, {
@@ -1201,7 +1244,20 @@ export function purgeTrashBatches(input: {
           result.batches.push(entry);
           continue;
         }
-        if (batch.manifest.items.some(item => item.status !== 'stored' || !item.payloadSnapshot)) {
+        // 只在批次真正到期（或显式指定）时才归并陈旧 pending：例行 purge 会遍历
+        // 所有批次，未过期的批次不该被改写清单或删掉 intent。
+        if (
+          input.batchId !== undefined ||
+          input.now - Date.parse(batch.manifest.createdAt) >= input.retentionMs
+        )
+          reconcileStalePending(batch);
+        if (
+          batch.manifest.items.some(
+            item =>
+              (item.status !== 'stored' && item.status !== 'stale') ||
+              (item.status === 'stored' && !item.payloadSnapshot),
+          )
+        ) {
           entry.reason = 'batch_pending_or_uncertain';
           result.batches.push(entry);
           continue;
