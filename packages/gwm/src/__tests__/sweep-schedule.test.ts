@@ -335,6 +335,35 @@ describe('sweep schedule CLI', () => {
     expect(f.writes).toEqual([]);
   });
 
+  it('--artifact 接受自定义名并与 --tier 叠加，JSON 规则可覆盖内置', async () => {
+    const f = fixture();
+    f.scan.mockReturnValue({
+      mode: 'dry-run',
+      disposition: 'complete',
+      projects: [],
+      worktrees: { candidates: [] },
+      summary: { candidates: 0, scannedProjects: 0 },
+    });
+    await f.run([
+      'clean',
+      '--tier',
+      'regenerable',
+      '--artifact',
+      '.tool-cache',
+      '--artifact',
+      '{"name":"dist","enabled":false}',
+    ]);
+    expect(f.scan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tiers: ['regenerable'],
+        artifacts: [
+          { name: '.tool-cache', tier: 'regenerable', enabled: true },
+          { name: 'dist', tier: 'regenerable', enabled: false },
+        ],
+      }),
+    );
+  });
+
   it('移除自动运行授权不影响 worktree 的独立授权检查', async () => {
     const f = fixture({ worktrees: { enabled: false } });
     await expect(f.run(['clean', '--worktrees', '--yes'])).rejects.toMatchObject({

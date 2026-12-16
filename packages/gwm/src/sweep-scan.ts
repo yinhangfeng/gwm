@@ -9,14 +9,12 @@ import { join, relative } from 'node:path';
 import { GwmError } from './errors.js';
 import { ScanBudget, InspectionError, isWithin, mountPoints } from './manifest.js';
 import {
-  sweepArtifactTier,
   sweepContextAllowed,
   sweepDirectoryName,
   sweepEntryStat,
-  resolveSweepTier,
+  resolveSweepArtifact,
   sweepIgnoredSubset,
   sweepInspectArtifact,
-  sweepArtifactEnabled,
   sweepTrackedSubset,
 } from './sweep-candidates.js';
 import { discoverSweepRepositories, isConfiguredExcluded } from './sweep-discovery.js';
@@ -461,21 +459,21 @@ function collectArtifacts(
         }
         const stat = { isDirectory: () => isDirEntry, isFile: () => !isDirEntry };
 
-        const tier = sweepArtifactTier(name);
-        if (tier && (stat.isDirectory() || stat.isFile())) {
+        const artifact = resolveSweepArtifact(name, config);
+        if (artifact && (stat.isDirectory() || stat.isFile())) {
           // `exclude` 必须同时作用于产物，否则用户写 `"exclude": ["dist"]`
           // 以为保护了它，实际照删。发现阶段只用它挡项目，这里补上产物这一层。
           if (isConfiguredExcluded(child, projectPath, name, config.exclude)) continue;
-          if (!sweepArtifactEnabled(name, tier, config)) {
-            // tier 关闭是策略选择而非安全问题，不产生噪声。
+          if (!artifact.enabled) {
+            // tier 关闭或 `enabled: false` 是策略选择而非安全问题，不产生噪声。
             continue;
           }
           // 歧义名字先过守卫，避免在无关目录上做 Git 查询。
           // 守卫的 parent 必须是**产物的同级目录**，不是项目根：`app/build` 的
           // marker 在 `app/` 里，用项目根判断会让仓库根的 `package.json`
           // 误放行 `app/build`（里面可能是 Rust 源码）。
-          if (tier === 'ambiguous' && !sweepContextAllowed(name, path)) continue;
-          named.push({ path: child, name, tier: resolveSweepTier(name, tier) });
+          if (artifact.guard && !sweepContextAllowed(name, path, artifact.guard)) continue;
+          named.push({ path: child, name, tier: artifact.tier });
           // 产物目录内部不再继续找：嵌套产物折叠到外层。
           continue;
         }
@@ -493,7 +491,7 @@ function collectArtifacts(
         if (depth >= config.artifactDepth) continue;
         if (!stat.isDirectory()) continue;
         if (name === '.git' || name === 'node_modules') continue;
-        if (sweepArtifactTier(name)) continue;
+        if (resolveSweepArtifact(name, config)) continue;
         // depth 0 的容器目录（`packages/`、`apps/`）通常没有 manifest，必须进入；
         // 更深的目录要求含 manifest，这样 `docs/`、`scripts/` 不会被无谓遍历。
         // 这是遍历爆炸的唯一防线：容器目录数量有限，而子目录数量没有上限。

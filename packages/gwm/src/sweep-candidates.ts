@@ -8,9 +8,15 @@
 import { lstatSync, opendirSync, readdirSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import { ARTIFACT_REGISTRY, artifactNameMatches, artifactSpec } from './artifact-registry.js';
+import type { ArtifactGuard } from './artifact-registry.js';
 import { sweepGit } from './git-run.js';
 import { ScanBudget, InspectionError } from './manifest.js';
-import type { ResolvedSweepConfig, SweepEntryStat, SweepTier } from './sweep-types.js';
+import type {
+  ResolvedSweepArtifact,
+  ResolvedSweepConfig,
+  SweepEntryStat,
+  SweepTier,
+} from './sweep-types.js';
 
 /**
  * 产物名字、tier 与上下文守卫全部来自 `artifact-registry.ts` 的单一注册表。
@@ -74,19 +80,70 @@ export function sweepTierEnabled(tier: SweepTier, enabled: readonly SweepTier[])
   return enabled.includes(tier);
 }
 
+/** 配置里匹配该名字的产物规则：精确名优先，其次第一个匹配的 `*.suffix` 模式。 */
+export function configuredSweepArtifact(
+  name: string,
+  artifacts: readonly ResolvedSweepArtifact[],
+): ResolvedSweepArtifact | undefined {
+  let suffix: ResolvedSweepArtifact | undefined;
+  for (const rule of artifacts) {
+    if (rule.name.startsWith('*.')) {
+      if (!suffix && artifactNameMatches(name, rule.name)) suffix = rule;
+    } else if (rule.name === name) {
+      return rule;
+    }
+  }
+  return suffix;
+}
+
+/** 一个名字在当前配置下的生效产物定义。 */
+export interface EffectiveSweepArtifact {
+  tier: SweepTier;
+  guard?: ArtifactGuard;
+  enabled: boolean;
+}
+
 /**
- * 该名字在当前配置下是否可回收。
+ * 解析一个目录/文件名是否产物、以及它的生效 tier / guard / 启用状态。
  *
- * 名单模式（`artifacts`）优先：给出名单时按模式匹配判定，`tiers` 不参与。
- * 分组模式沿用 tier 判定。两种模式都不看"安全门禁"——`git check-ignore`、
- * tracked 内容、`.git` 边界等仍然逐项检查。
+ * 配置规则优先于内置注册表：显式列出的名字默认启用（不受 `tiers` 过滤），
+ * 可用 `enabled: false` 禁用；未列出的内置名字仍按 `tiers` 分组判定。
+ */
+export function resolveSweepArtifact(
+  name: string,
+  config: Pick<ResolvedSweepConfig, 'tiers' | 'artifacts'>,
+): EffectiveSweepArtifact | undefined {
+  const rule = configuredSweepArtifact(name, config.artifacts);
+  if (rule) {
+    return {
+      tier: rule.tier,
+      ...(rule.guard ? { guard: rule.guard } : {}),
+      enabled: rule.enabled,
+    };
+  }
+  const tier = sweepArtifactTier(name);
+  if (tier === undefined) return undefined;
+  const resolved = resolveSweepTier(name, tier);
+  const guard = artifactSpec(name)?.guard;
+  return {
+    tier: resolved,
+    ...(guard ? { guard } : {}),
+    enabled: sweepTierEnabled(resolved, config.tiers),
+  };
+}
+
+/**
+ * 该名字在当前配置下是否可回收（仅看配置选择，不含安全门禁）。
+ *
+ * 配置规则优先；否则按内置注册表的 tier 与 `tiers` 判定。
  */
 export function sweepArtifactEnabled(
   name: string,
   tier: SweepTier | 'ambiguous',
   config: Pick<ResolvedSweepConfig, 'tiers' | 'artifacts'>,
 ): boolean {
-  if (config.artifacts) return config.artifacts.some(pattern => artifactNameMatches(name, pattern));
+  const rule = configuredSweepArtifact(name, config.artifacts);
+  if (rule) return rule.enabled;
   // 守卫名字的真实档位在注册表里，不能因为"带守卫"就默认按昂贵档关闭。
   return sweepTierEnabled(resolveSweepTier(name, tier), config.tiers);
 }
@@ -95,8 +152,11 @@ export function sweepArtifactEnabled(
  * 上下文守卫判定：`parent` 是同级的项目根目录。
  * 无守卫定义的歧义名字一律不通过（fail-closed）。
  */
-export function sweepContextAllowed(name: string, parent: string): boolean {
-  const guard = artifactSpec(name)?.guard;
+export function sweepContextAllowed(
+  name: string,
+  parent: string,
+  guard: ArtifactGuard | undefined = artifactSpec(name)?.guard,
+): boolean {
   if (!guard) return false;
   const files = guard.nextTo ?? [];
   const directories = guard.nextToDirectory ?? [];

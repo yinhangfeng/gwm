@@ -154,43 +154,112 @@ describe('sweep config', () => {
     expect(config.tiers).not.toContain('vendor');
   });
 
-  it('accepts an explicit artifact allowlist, including an empty one', () => {
+  it('parses additive artifact rules, including custom names and an empty list', () => {
     const dir = tempRoot();
     const explicit = resolveSweepConfig({
       version: 2,
       roots: [dir],
-      artifacts: ['dist', '*.tsbuildinfo', 'node_modules'],
+      artifacts: ['dist', '*.tsbuildinfo', '.tool-cache'],
     });
-    expect(explicit.artifacts).toEqual(['dist', '*.tsbuildinfo', 'node_modules']);
-    // 空名单合法：配合 worktrees.enabled 就是"只回收 worktree，不删产物"。
+    expect(explicit.artifacts).toEqual([
+      { name: 'dist', tier: 'regenerable', enabled: true },
+      { name: '*.tsbuildinfo', tier: 'regenerable', enabled: true },
+      { name: '.tool-cache', tier: 'regenerable', enabled: true },
+    ]);
+    // 空名单合法：不额外加产物，`tiers` 仍然生效。
     const empty = resolveSweepConfig({ version: 2, roots: [dir], artifacts: [] });
     expect(empty.artifacts).toEqual([]);
   });
 
-  it('rejects unknown or duplicated artifact names', () => {
+  it('resolves artifact rule overrides and enabled flags against the registry', () => {
     const dir = tempRoot();
-    expectConfigError(
-      () => resolveSweepConfig({ version: 2, roots: [dir], artifacts: ['vendor'] }),
-      '只接受内置可再生成产物',
-    );
+    const config = resolveSweepConfig({
+      version: 2,
+      roots: [dir],
+      artifacts: [
+        'build',
+        { name: 'dist', enabled: false },
+        { name: 'Library', tier: 'regenerable' },
+        { name: 'temp', guard: null },
+        { name: 'obj', guard: { nextTo: ['*.sln'] } },
+        { name: '*.custom', enabled: true },
+      ],
+    });
+    const byName = new Map(config.artifacts.map(artifact => [artifact.name, artifact]));
+    // 字符串条目沿用注册表的 tier 与 guard。
+    expect(byName.get('build')?.guard).toBeDefined();
+    expect(byName.get('dist')).toMatchObject({ tier: 'regenerable', enabled: false });
+    // tier 覆盖。
+    expect(byName.get('Library')).toMatchObject({ tier: 'regenerable', enabled: true });
+    // guard: null 显式去掉守卫；对象则指定新守卫。
+    expect(byName.get('temp')?.guard).toBeUndefined();
+    expect(byName.get('obj')?.guard).toEqual({ nextTo: ['*.sln'] });
+    // 自定义 *.suffix 模式默认 regenerable、无 guard。
+    expect(byName.get('*.custom')).toEqual({
+      name: '*.custom',
+      tier: 'regenerable',
+      enabled: true,
+    });
+  });
+
+  it('rejects duplicated or malformed artifact rules', () => {
+    const dir = tempRoot();
     expectConfigError(
       () => resolveSweepConfig({ version: 2, roots: [dir], artifacts: ['dist', 'dist'] }),
       '不能重复',
     );
-  });
-
-  it('refuses to combine the artifact allowlist with tiers', () => {
-    const dir = tempRoot();
+    expectConfigError(
+      () => resolveSweepConfig({ version: 2, roots: [dir], artifacts: ['a/b'] }),
+      '单个目录名',
+    );
     expectConfigError(
       () =>
         resolveSweepConfig({
           version: 2,
           roots: [dir],
-          artifacts: ['dist'],
-          tiers: ['regenerable'],
+          artifacts: [{ name: 'dist', enabled: 'yes' } as never],
         }),
-      '互斥',
+      '必须是布尔值',
     );
+    expectConfigError(
+      () =>
+        resolveSweepConfig({
+          version: 2,
+          roots: [dir],
+          artifacts: [{ name: 'dist', bogus: true } as never],
+        }),
+      '未知 sweep.artifacts 字段',
+    );
+    expectConfigError(
+      () =>
+        resolveSweepConfig({
+          version: 2,
+          roots: [dir],
+          artifacts: [{ name: 'build', guard: {} } as never],
+        }),
+      '至少要有一个 marker',
+    );
+  });
+
+  it('combines tier groups with additive artifact rules', () => {
+    const dir = tempRoot();
+    const config = resolveSweepConfig({
+      version: 2,
+      roots: [dir],
+      artifacts: ['dist'],
+      tiers: ['regenerable'],
+    });
+    expect(config.tiers).toEqual(['regenerable']);
+    expect(config.artifacts).toEqual([{ name: 'dist', tier: 'regenerable', enabled: true }]);
+    // `tiers: []` 表示只回收显式列出的产物。
+    const onlyListed = resolveSweepConfig({
+      version: 2,
+      roots: [dir],
+      tiers: [],
+      artifacts: ['dist'],
+    });
+    expect(onlyListed.tiers).toEqual([]);
+    expect(onlyListed.artifacts).toHaveLength(1);
   });
 
   it('defaults the worktree policy to disabled, 45d, remove and remote proof', () => {
@@ -266,10 +335,9 @@ describe('sweep config', () => {
         writeSweepConfigFile(plain, {
           version: 2,
           roots: [dir],
-          artifacts: ['dist'],
-          tiers: ['regenerable'],
+          artifacts: [{ name: 'dist', enabled: 'yes' } as never],
         }),
-      '互斥',
+      '必须是布尔值',
     );
     // 校验失败不得留下半成品文件。
     expect(existsSync(plain)).toBe(false);
@@ -971,6 +1039,29 @@ describe('sweep install args', () => {
       'regenerable_expensive',
       '--idle-for',
       '45d',
+    ]);
+  });
+
+  it('freezes additive artifact rules including overrides into the scheduled command', async () => {
+    const { buildSweepExtraArgs } = await import('../sweep-commands.js');
+    const dir = tempRoot();
+    const config = resolveSweepConfig({
+      version: 2,
+      roots: [dir],
+      tiers: ['regenerable'],
+      artifacts: ['.tool-cache', { name: 'dist', enabled: false }, { name: 'build', guard: null }],
+    });
+    expect(buildSweepExtraArgs(config)).toEqual([
+      '--tier',
+      'regenerable',
+      '--artifact',
+      '.tool-cache',
+      '--artifact',
+      '{"name":"dist","enabled":false}',
+      '--artifact',
+      '{"name":"build","guard":null}',
+      '--idle-for',
+      '30d',
     ]);
   });
 
@@ -4904,5 +4995,88 @@ describe('sweep worktree reclaim', () => {
     const candidate = authorized.worktrees.candidates.find(item => item.path === fixture.wt);
     expect(candidate?.status).toBe('REMOVABLE');
     expect(authorized.summary.removedWorktrees).toBe(0);
+  });
+});
+
+describe('sweep custom artifact rules', () => {
+  it('sweeps a custom artifact name from config and honours enabled: false', async () => {
+    const { sweepScan } = await import('../sweep-scan.js');
+    const dir = tempRoot();
+    const project = join(dir, 'repo');
+    mkdirSync(join(project, '.tool-cache', 'payload'), { recursive: true });
+    mkdirSync(join(project, 'dist'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    writeFileSync(join(project, '.gitignore'), '.tool-cache/\ndist/\n');
+    writeFileSync(join(project, 'package.json'), '{}\n');
+    writeFileSync(join(project, '.tool-cache', 'payload', 'a.bin'), 'x\n');
+    writeFileSync(join(project, 'dist', 'a.js'), 'x\n');
+    execFileSync('git', ['add', '-A'], { cwd: project });
+    execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: project,
+    });
+    backdateRepo(project);
+
+    const custom = resolveSweepConfig({
+      version: 2,
+      roots: [dir],
+      idleFor: '30d',
+      artifacts: ['.tool-cache'],
+    });
+    expect(
+      sweepScan({ config: custom })
+        .projects.flatMap(item => item.artifacts)
+        .filter(item => item.status === 'REMOVABLE')
+        .map(item => item.relativePath)
+        .sort(),
+    ).toEqual(['.tool-cache', 'dist']);
+
+    const disabled = resolveSweepConfig({
+      version: 2,
+      roots: [dir],
+      idleFor: '30d',
+      artifacts: [{ name: 'dist', enabled: false }, '.tool-cache'],
+    });
+    expect(
+      sweepScan({ config: disabled })
+        .projects.flatMap(item => item.artifacts)
+        .filter(item => item.status === 'REMOVABLE')
+        .map(item => item.relativePath),
+    ).toEqual(['.tool-cache']);
+  });
+
+  it('removes a registry guard with guard: null', async () => {
+    const { sweepScan } = await import('../sweep-scan.js');
+    const dir = tempRoot();
+    const project = join(dir, 'repo');
+    mkdirSync(join(project, 'build'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    writeFileSync(join(project, '.gitignore'), 'build/\n');
+    writeFileSync(join(project, 'README.md'), 'no manifest here\n');
+    writeFileSync(join(project, 'build', 'a.js'), 'x\n');
+    execFileSync('git', ['add', '-A'], { cwd: project });
+    execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: project,
+    });
+    backdateRepo(project);
+
+    const guarded = resolveSweepConfig({ version: 2, roots: [dir], idleFor: '30d' });
+    expect(
+      sweepScan({ config: guarded })
+        .projects.flatMap(item => item.artifacts)
+        .filter(item => item.status === 'REMOVABLE'),
+    ).toEqual([]);
+
+    const unguarded = resolveSweepConfig({
+      version: 2,
+      roots: [dir],
+      idleFor: '30d',
+      artifacts: [{ name: 'build', guard: null }],
+    });
+    expect(
+      sweepScan({ config: unguarded })
+        .projects.flatMap(item => item.artifacts)
+        .filter(item => item.status === 'REMOVABLE')
+        .map(item => item.relativePath),
+    ).toEqual(['build']);
   });
 });

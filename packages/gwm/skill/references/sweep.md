@@ -122,11 +122,13 @@ cwd 向上发现，定时任务的 cwd 与交互式 shell 不同会读到另一�
 - `roots` **必须显式给**，绝不默认 `$HOME`。拒绝 `/`、家目录本身、家目录祖先、顶层
   系统目录、相对路径、互相嵌套；symlink 解析后再判断。
 - `idleFor` 是**唯一**的闲置阈值：`scan` 报可删、`clean` 真删都用它，所以预览与真实执行一致。
-- **产物选择二选一**：`tiers`（分组）与 `artifacts`（精确名单）互斥。`tiers` 默认
-  `["regenerable"]`，其中包含 `node_modules`/`.venv`/`Pods` 等依赖树；`regenerable_expensive`
-  只装 Unity 的 `Library`/`Saved`/`DerivedDataCache`，需显式开启。
-  `artifacts` 只接受注册表里的名字，**允许空数组**——配合 `worktrees.enabled` 就是
-  "只回收 worktree，不删产物"。
+- **产物选择可叠加**：`tiers`（分组，默认 `["regenerable"]`，含 `node_modules`/`.venv`/`Pods`
+  等依赖树；`regenerable_expensive` 只装 Unity 的 `Library`/`Saved`/`DerivedDataCache`）
+  与 `artifacts`（附加规则）叠加，不再互斥。`artifacts` 条目是字符串（目录名或
+  `*.suffix` 模式）或对象 `{ "name", "tier"?, "guard"?, "enabled"? }`：字符串命中内置
+  注册表时沿用 tier/guard，自定义名按 `regenerable` 目录、无守卫；对象可覆盖 tier/guard
+  （`"guard": null` 显式去掉守卫）或用 `"enabled": false` 禁用。显式条目不受 `tiers`
+  过滤；`tiers: []` + `artifacts` 表示只回收列出的产物，**允许空数组**。
 - `worktrees.enabled` 默认 `false`；`idleFor` 默认 `45d`，与产物阈值独立（比产物更保守）；
   `mode` 默认 `remove`（`git worktree remove`），可改 `trash`；`remoteProof` 默认
   `true`（删除前定向 fetch 一个分支）。

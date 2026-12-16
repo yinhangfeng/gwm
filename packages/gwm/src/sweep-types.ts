@@ -4,9 +4,37 @@
  * 独立于 `.gwm-config.json`：不共享配置、状态目录或锁命名空间。
  * 见 docs/superpowers/specs/2026-11-25-gwm-sweep-machine-design.md。
  */
+import type { ArtifactGuard } from './artifact-registry.js';
 
 /** 产物分档：`regenerable` 重建代价低（默认回收），`regenerable_expensive` 重建代价高（需显式开启）。 */
 export type SweepTier = 'regenerable' | 'regenerable_expensive';
+
+/**
+ * `sweep.artifacts` 的单条规则。
+ *
+ * 字符串是只写 `name` 的简写；对象可覆盖内置注册表的 `tier` / `guard`，
+ * 或用 `enabled: false` 显式禁用某个名字。
+ */
+export interface SweepArtifactRule {
+  /** 目录名或 `*.suffix` 模式。 */
+  name: string;
+  /** 覆盖分档；省略时沿用内置注册表，自定义名默认 `regenerable`。 */
+  tier?: SweepTier;
+  /** 覆盖守卫；`null` 显式去掉守卫，省略时沿用内置注册表。 */
+  guard?: ArtifactGuard | null | false;
+  /** `false` 显式禁用该名字；默认 `true`。 */
+  enabled?: boolean;
+}
+
+export type SweepArtifactEntry = string | SweepArtifactRule;
+
+/** 校验并解析后的产物规则：`tier` / `guard` 已按注册表补全。 */
+export interface ResolvedSweepArtifact {
+  name: string;
+  tier: SweepTier;
+  guard?: ArtifactGuard;
+  enabled: boolean;
+}
 
 /** 项目与产物的安全标签。`ORPHAN` 表示父仓库已不可定位。 */
 export type SweepStatus = 'REMOVABLE' | 'REVIEW' | 'ACTIVE' | 'ORPHAN';
@@ -68,8 +96,13 @@ export interface SweepConfigFile {
    */
   idleFor?: string;
   tiers?: string[];
-  /** 精确产物名单；给出时取代 `tiers`（两者互斥）。空数组表示不回收任何产物。 */
-  artifacts?: string[];
+  /**
+   * 附加产物规则，与 `tiers` 叠加。
+   *
+   * 字符串是 `{ name }` 的简写；对象可覆盖内置注册表的 tier/guard，或用
+   * `enabled: false` 禁用某个名字。不在注册表里的名字按 `regenerable` 目录处理。
+   */
+  artifacts?: SweepArtifactEntry[];
   /** 整棵 linked worktree 回收策略。 */
   worktrees?: SweepWorktreesConfigFile;
   /** 回收站保留策略。 */
@@ -140,8 +173,8 @@ export interface ResolvedSweepConfig {
   roots: string[];
   idleForMs: number;
   tiers: SweepTier[];
-  /** 精确产物名单；给出时取代 `tiers`。 */
-  artifacts?: string[];
+  /** 附加产物规则（与 `tiers` 叠加）；空数组表示只按 `tiers` 选择。 */
+  artifacts: ResolvedSweepArtifact[];
   /** 整棵 linked worktree 回收策略。 */
   worktrees: ResolvedSweepWorktrees;
   mode: SweepMode;

@@ -6,7 +6,7 @@
 
 `gwm gc` 的两项能力搬进 `gwm sweep`：
 
-1. **产物名单可配置**：新增 `artifacts`（精确白名单，允许空数组），与 `tiers` 互斥。
+1. **产物名单可配置**：新增 `artifacts`（附加规则，允许空数组），与 `tiers` 叠加；条目可覆盖内置的 tier/guard 或显式禁用。
 2. **整棵 linked worktree 回收**：新增 `worktrees` 配置块与 `sweep clean --worktrees`，把
    `git worktree remove` 纳入同一轮扫描、同一把机器级锁、同一份报告。
 
@@ -33,7 +33,7 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
 | #   | 决策                                                                    | 理由                                                                                                                    |
 | --- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | D1  | gc 直接删除；`.gwm-config.json` 出现 `gc` 键时报 `CONFIG_INVALID`       | 静默忽略会让人以为开关生效；一行显式报错不算兼容层                                                                      |
-| D2  | `artifacts` 取代 `tiers`，两者互斥；允许 `[]`                           | 名单模式语义单一；空数组对应"只回收 worktree"这一真实用例（gc 现在禁止空数组，导致能力被焊死）                          |
+| D2  | `artifacts` 与 `tiers` 叠加；条目可覆盖 tier/guard 或 `enabled: false`；允许 `[]` | 配置可追加自定义产物并覆盖内置定义，不必改源码发版；空数组对应"只按 `tiers` 选择"，`tiers: []` + `artifacts` 对应"只回收列出的产物" |
 | D3  | worktree 回收挂在 `sweep clean --worktrees`，不新开子命令               | 同轮扫描、同锁、同报告、同冷却，少一个入口                                                                              |
 | D4  | 删除方式默认 `git worktree remove`，`trash` 可选                        | refs 与对象都保留，恢复只需 `gwm get --worktree`；trash 会留下 stale 注册                                               |
 | D5  | 不引入基线 idle，也不加 `minAge`                                        | `git worktree add` 会写 admin 目录的 `HEAD`/`index`，新建 worktree 天然不会被判闲置；真正的保护是"工作区干净 + ahead=0" |
@@ -69,9 +69,11 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
 
 | 规则                                                                  | 结果                                                         |
 | --------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `artifacts` 元素必须命中注册表且 `sweepTier` 已定义                   | `CONFIG_INVALID`                                             |
-| `artifacts` 与 `tiers` 同时出现                                       | `CONFIG_INVALID`（名单模式与分组模式互斥）                   |
-| `artifacts: []`                                                       | 合法：不回收任何产物                                         |
+| `artifacts` 条目必须是字符串或对象；对象字段限 `name`/`tier`/`guard`/`enabled` | `CONFIG_INVALID`                                             |
+| `artifacts` 的 `name` 必须是单个目录名或 `*.suffix` 模式              | `CONFIG_INVALID`                                             |
+| `artifacts` 名字重复                                                   | `CONFIG_INVALID`                                             |
+| `artifacts` 与 `tiers` 同时出现                                       | 合法：两者叠加                                               |
+| `artifacts: []`                                                       | 合法：不额外加产物（`tiers` 仍生效）                         |
 | `idleFor` / `worktrees.idleFor` / `trash.retention` 为正数时长        | `CONFIG_INVALID`                                             |
 | `worktrees.mode ∈ {remove, trash}`；`trash` 时 `trash.retention` 生效 | `CONFIG_INVALID`                                             |
 | `worktrees.enabled: true`                                           | 手动 `clean --yes` 与定时 `--auto` 均可评估整棵回收；仍须通过全部门禁 |
@@ -80,8 +82,11 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
 
 ### 4.3 候选集合
 
-- `artifacts` 给出：候选集合 = `artifacts`（`tiers` 不参与）。
-- `artifacts` 缺省：候选集合 = `tiers` 派生（行为不变）。
+- `tiers`：按内置注册表分组选择未在 `artifacts` 中出现的名字。
+- `artifacts`：显式条目与 `tiers` 叠加；条目默认 `enabled: true`（不受 `tiers` 过滤），
+  `enabled: false` 显式禁用；字符串条目沿用注册表 tier/guard，自定义名按 `regenerable`
+  目录、无守卫；对象可覆盖 `tier`/`guard`（`guard: null` 去掉守卫）。
+- `tiers: []` + `artifacts`：只回收显式列出的产物。
 
 ## 5. 命令面
 
@@ -101,7 +106,7 @@ gwm sweep unschedule [--dry-run] [--json]
 
 - `scan --worktrees`：把闲置 worktree 列进报告；默认不列，避免噪声。
 - `clean --worktrees`：同一轮执行；无 `--yes` 仍只预览。
-- `--artifact <name>`：单次名单，与 `--tier` 互斥。
+- `--artifact <name|json>`：单次附加规则（名字或 JSON 对象），与 `--tier` 叠加；覆盖配置里的 `artifacts`。
 - `--offline`：禁止任何 fetch；远端证明降级为本地已有的 `refs/remotes/origin/<branch>`，报告里标 `remote.source: "cached"`。`--auto` 拒绝 `--offline`。
 - 旧 `enable` / `disable` 命令已移除，sweep 不再通过它们写配置授权。
 
@@ -271,7 +276,7 @@ gwm sweep unschedule [--dry-run] [--json]
 
 ## 12. 测试计划
 
-1. 配置与调度：未知字段、`artifacts`/`tiers` 互斥、`artifacts: []`、旧 `allowUnattended` 兼容忽略、`worktrees.enabled` 的独立门禁、`--auto` 拒绝降级；`schedule` 无额外确认并直接启用，`unschedule` 清理所有后端且不改配置。
+1. 配置与调度：未知字段、`artifacts` 与 `tiers` 叠加、`artifacts` 条目覆盖/禁用、`artifacts: []`、旧 `allowUnattended` 兼容忽略、`worktrees.enabled` 的独立门禁、`--auto` 拒绝降级；`schedule` 无额外确认并直接启用，`unschedule` 清理所有后端且不改配置。
 2. 门禁：16 条各一个 fixture（复用现有 gc-worktree 测试的构造方式）。
 3. 远端：本地 bare 仓库模拟 ahead=0 / ahead>0 / fetch 失败 / `insteadOf` 覆盖（全程不联网）。
 4. 执行：`remove` 后 branch ref 与对象仍在；`trash` 后注册已 prune；`recovery` 命令可复现。
