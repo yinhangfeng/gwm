@@ -157,9 +157,15 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
 }
 ```
 
-- **产物选择二选一**：`tiers`（分组）或 `artifacts`（精确名单），两者互斥。`artifacts`
-  只接受注册表里的名字，**允许空数组**——配合 `worktrees.enabled` 就是"只回收
-  worktree"。产物名单集中在 [`artifact-registry.ts`](src/artifact-registry.ts)。
+- **产物选择可叠加**：`tiers`（分组，默认 `["regenerable"]`）与 `artifacts`（附加规则）
+  叠加，不再互斥。`artifacts` 条目可以是字符串（目录名或 `*.suffix` 模式）或对象
+  `{ "name": "...", "tier"?, "guard"?, "enabled"? }`：
+  - 字符串条目命中内置注册表时沿用其 tier/guard；不在注册表里的名字按 `regenerable`
+    目录、无守卫处理；**允许空数组**；
+  - 对象可覆盖 `tier`、覆盖守卫（`"guard": null` 显式去掉守卫）、`"enabled": false`
+    显式禁用某个名字；
+  - 显式列出的条目不受 `tiers` 过滤；`tiers: []` + `artifacts` 表示只回收列出的产物。
+    内置产物名单集中在 [`artifact-registry.ts`](src/artifact-registry.ts)。
 - **roots 必须显式给**，绝不默认 `$HOME`。`gwm sweep roots --suggest` 只建议不写入：
   roots 的语义是"我明确允许扫这些目录"，自动填会削弱这层授权。
 - **路径校验**：拒绝 `/`、家目录本身、家目录祖先、顶层系统目录，拒绝互相嵌套与相对

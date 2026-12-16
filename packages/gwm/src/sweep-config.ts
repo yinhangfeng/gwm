@@ -18,10 +18,11 @@ import {
 import { homedir, userInfo } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { GwmError } from './errors.js';
-import { sweepArtifactNames } from './artifact-registry.js';
+import { artifactSpec, type ArtifactGuard } from './artifact-registry.js';
 import { parseDuration } from './duration.js';
 import { withOperationLock } from './operation-lock.js';
 import type {
+  ResolvedSweepArtifact,
   ResolvedSweepConfig,
   ResolvedSweepWorktrees,
   SweepConfigFile,
@@ -255,8 +256,7 @@ export function assertRootsDisjoint(roots: readonly string[]): void {
 
 function parseTiers(value: unknown): SweepTier[] {
   if (value === undefined) return ['regenerable'];
-  if (!Array.isArray(value) || value.length === 0)
-    configError('sweep.tiers 必须是非空数组', { tiers: value });
+  if (!Array.isArray(value)) configError('sweep.tiers 必须是数组', { tiers: value });
   const tiers: SweepTier[] = [];
   for (const entry of value) {
     if (typeof entry !== 'string' || !ALLOWED_TIERS.includes(entry as SweepTier))
@@ -266,23 +266,122 @@ function parseTiers(value: unknown): SweepTier[] {
   return tiers;
 }
 
+const ARTIFACT_RULE_FIELDS = new Set(['name', 'tier', 'guard', 'enabled']);
+
+function validateArtifactName(
+  name: unknown,
+  error: (message: string, details?: Record<string, unknown>) => never,
+): string {
+  if (typeof name !== 'string' || name.length === 0)
+    error('sweep.artifacts 的 name 必须是非空字符串', { artifact: name });
+  if (
+    name === '.' ||
+    name === '..' ||
+    name.includes('/') ||
+    name.includes('\\') ||
+    name.includes('\0')
+  )
+    error('sweep.artifacts 的 name 必须是单个目录名或 *.suffix 模式', { artifact: name });
+  if (name.includes('*') && !/^\*\.[^*]+$/.test(name))
+    error('sweep.artifacts 的 name 只能是目录名或 *.suffix 模式', { artifact: name });
+  return name;
+}
+
+function parseArtifactMarkers(
+  value: unknown,
+  field: string,
+  error: (message: string, details?: Record<string, unknown>) => never,
+): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value))
+    error(`sweep.artifacts 的 guard.${field} 必须是字符串数组`, { field: value });
+  const markers: string[] = [];
+  for (const marker of value) {
+    if (typeof marker !== 'string' || marker.length === 0 || marker.includes('/'))
+      error(`sweep.artifacts 的 guard.${field} 必须是非空文件名`, { marker });
+    markers.push(marker);
+  }
+  return markers;
+}
+
+function parseArtifactGuard(
+  value: unknown,
+  error: (message: string, details?: Record<string, unknown>) => never,
+): ArtifactGuard | undefined {
+  if (value === null || value === false) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    error('sweep.artifacts 的 guard 必须是对象、null 或 false', { guard: value });
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record))
+    if (key !== 'nextTo' && key !== 'nextToDirectory')
+      error(`未知 sweep.artifacts.guard 字段: ${key}`, { field: key });
+  const nextTo = parseArtifactMarkers(record.nextTo, 'nextTo', error);
+  const nextToDirectory = parseArtifactMarkers(record.nextToDirectory, 'nextToDirectory', error);
+  if (nextTo.length === 0 && nextToDirectory.length === 0)
+    error('sweep.artifacts 的 guard 至少要有一个 marker', { guard: value });
+  return {
+    ...(nextTo.length ? { nextTo } : {}),
+    ...(nextToDirectory.length ? { nextToDirectory } : {}),
+  };
+}
+
 /**
- * 精确产物名单。
+ * 解析产物规则。
  *
- * 给出时取代 `tiers`：名单模式与分组模式互斥，避免"以为收窄、实际全删"。
- * 空数组合法——配合 `worktrees.enabled` 就是"只回收 worktree，不删产物"。
+ * 字符串是 `{ name }` 的简写：命中内置注册表时沿用其 tier/guard，不在注册表里
+ * 则按 `regenerable` 目录、无守卫处理。对象可覆盖 tier/guard，或 `enabled: false`
+ * 禁用某个名字。`error` 允许 CLI 复用同一套校验并抛 `INVALID_ARGUMENT`。
  */
-function parseArtifacts(value: unknown): string[] {
-  if (!Array.isArray(value)) configError('sweep.artifacts 必须是字符串数组', { artifacts: value });
-  const supported = sweepArtifactNames();
-  const artifacts: string[] = [];
+export function parseSweepArtifacts(
+  value: unknown,
+  error: (message: string, details?: Record<string, unknown>) => never = configError,
+): ResolvedSweepArtifact[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) error('sweep.artifacts 必须是数组', { artifacts: value });
+  const artifacts: ResolvedSweepArtifact[] = [];
+  const names = new Set<string>();
   for (const entry of value) {
-    if (typeof entry !== 'string' || !supported.includes(entry))
-      configError(`sweep.artifacts 只接受内置可再生成产物：${supported.join(' / ')}`, {
-        artifact: entry,
-      });
-    if (artifacts.includes(entry)) configError('sweep.artifacts 不能重复', { artifact: entry });
-    artifacts.push(entry);
+    let name: string;
+    let tier: SweepTier | undefined;
+    let guard: ArtifactGuard | undefined;
+    let guardSpecified = false;
+    let enabled = true;
+    if (typeof entry === 'string') {
+      name = validateArtifactName(entry, error);
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const record = entry as Record<string, unknown>;
+      for (const key of Object.keys(record))
+        if (!ARTIFACT_RULE_FIELDS.has(key))
+          error(`未知 sweep.artifacts 字段: ${key}`, { field: key });
+      name = validateArtifactName(record.name, error);
+      if (record.tier !== undefined) {
+        if (typeof record.tier !== 'string' || !ALLOWED_TIERS.includes(record.tier as SweepTier))
+          error(`sweep.artifacts.tier 只接受 ${ALLOWED_TIERS.join(' / ')}`, { tier: record.tier });
+        tier = record.tier as SweepTier;
+      }
+      if ('guard' in record) {
+        guardSpecified = true;
+        guard = parseArtifactGuard(record.guard, error);
+      }
+      if (record.enabled !== undefined) {
+        if (typeof record.enabled !== 'boolean')
+          error('sweep.artifacts.enabled 必须是布尔值', { enabled: record.enabled });
+        enabled = record.enabled;
+      }
+    } else {
+      error('sweep.artifacts 条目必须是字符串或对象', { artifact: entry });
+    }
+    if (names.has(name)) error('sweep.artifacts 不能重复', { artifact: name });
+    names.add(name);
+    const spec = artifactSpec(name);
+    const resolvedTier = tier ?? spec?.sweepTier ?? 'regenerable';
+    const resolvedGuard = guardSpecified ? guard : spec?.guard;
+    artifacts.push({
+      name,
+      tier: resolvedTier,
+      ...(resolvedGuard ? { guard: resolvedGuard } : {}),
+      enabled,
+    });
   }
   return artifacts;
 }
@@ -451,13 +550,8 @@ export function resolveSweepConfig(input: SweepConfigFile, filePath?: string): R
   const idleForMs = parseDuration(input.idleFor ?? SWEEP_DEFAULT_IDLE);
   const trash = parseTrash(input.trash);
 
-  if (input.artifacts !== undefined && input.tiers !== undefined)
-    configError('sweep.artifacts 与 sweep.tiers 互斥：名单模式取代分组模式', {
-      artifacts: input.artifacts,
-      tiers: input.tiers,
-    });
   const tiers = parseTiers(input.tiers);
-  const artifacts = input.artifacts === undefined ? undefined : parseArtifacts(input.artifacts);
+  const artifacts = parseSweepArtifacts(input.artifacts);
   const worktrees = parseWorktrees(input.worktrees);
   const mode = parseMode(input.mode);
   // 兼容已有配置，但自动运行不再额外要求授权字段。

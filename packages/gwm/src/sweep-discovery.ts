@@ -8,9 +8,10 @@
  */
 import { lstatSync, opendirSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { ARTIFACT_REGISTRY } from './artifact-registry.js';
+import { ARTIFACT_REGISTRY, artifactNameMatches } from './artifact-registry.js';
 import { ScanBudget, directoryName, InspectionError } from './manifest.js';
 import type {
+  ResolvedSweepArtifact,
   ResolvedSweepConfig,
   SweepCheckout,
   SweepDepthTruncation,
@@ -543,7 +544,7 @@ export function discoverSweepRepositories(
         // 静默漏掉比明确告知更糟：`repo@branch` worktree 套 `vendor/<lib>/<sub>`
         // 这类结构会在这里被截断，而报告仍宣称 `complete`。
         if (checkoutDepth >= cfg.checkoutDepth) {
-          if (!isFixturePath(path) && mightContainRepository(path))
+          if (!isFixturePath(path) && mightContainRepository(path, cfg.artifacts))
             depthTruncated.push({
               path,
               depth,
@@ -561,7 +562,7 @@ export function discoverSweepRepositories(
         // 几乎全部来自 `node_modules` 内的生成目录、测试 fixture、构建产物——
         // 那些目录本来就不是 sweep 的目标，为它们报警会把真正需要关注的截断
         // 淹没掉。
-        if (!isFixturePath(path) && mightContainRepository(path))
+        if (!isFixturePath(path) && mightContainRepository(path, cfg.artifacts))
           depthTruncated.push({ path, depth, maxDepth: cfg.maxDepth });
         continue;
       }
@@ -622,7 +623,10 @@ export function discoverSweepRepositories(
  * 这过滤掉了绝大多数噪声——`node_modules/foo/lib/dist/...` 这类路径被截断时
  * 报告它没有任何信息量，因为那些目录本来就不该被当作 Git 项目搜索。
  */
-function mightContainRepository(path: string): boolean {
+function mightContainRepository(
+  path: string,
+  artifacts: readonly ResolvedSweepArtifact[],
+): boolean {
   let handle;
   try {
     handle = opendirSync(path, { encoding: 'buffer' as BufferEncoding });
@@ -637,10 +641,10 @@ function mightContainRepository(path: string): boolean {
       const stat = lstatSync(child, { throwIfNoEntry: false });
       if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
       // 子目录本身是产物或依赖：不是仓库候选，不报告。
-      if (sweepArtifactTierName(name)) continue;
+      if (sweepArtifactTierName(name, artifacts)) continue;
       if (isFixtureComponent(name)) continue;
       // 再往下看一层：还有非产物、非依赖的目录，就值得报告。
-      if (hasPlainSubdirectory(child)) return true;
+      if (hasPlainSubdirectory(child, artifacts)) return true;
     }
     return false;
   } finally {
@@ -649,7 +653,7 @@ function mightContainRepository(path: string): boolean {
 }
 
 /** 一层内是否还有非产物、非依赖的子目录。 */
-function hasPlainSubdirectory(path: string): boolean {
+function hasPlainSubdirectory(path: string, artifacts: readonly ResolvedSweepArtifact[]): boolean {
   let handle;
   try {
     handle = opendirSync(path, { encoding: 'buffer' as BufferEncoding });
@@ -660,7 +664,7 @@ function hasPlainSubdirectory(path: string): boolean {
     for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
       const name = directoryName(entry.name);
       if (NEVER_DESCEND.has(name) || isBuiltinExcluded(name)) continue;
-      if (sweepArtifactTierName(name)) continue;
+      if (sweepArtifactTierName(name, artifacts)) continue;
       const stat = lstatSync(join(path, name), { throwIfNoEntry: false });
       if (stat?.isDirectory() && !stat.isSymbolicLink()) return true;
     }
@@ -675,8 +679,8 @@ function isFixtureComponent(name: string): boolean {
 }
 
 /** 避免把 artifact-registry 的完整依赖拉进发现层。 */
-function sweepArtifactTierName(name: string): boolean {
-  return ARTIFACT_NAMES.has(name);
+function sweepArtifactTierName(name: string, artifacts: readonly ResolvedSweepArtifact[]): boolean {
+  return ARTIFACT_NAMES.has(name) || artifacts.some(rule => artifactNameMatches(name, rule.name));
 }
 
 /**

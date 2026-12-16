@@ -10,10 +10,12 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { GwmError } from './errors.js';
 import { parseDuration } from './duration.js';
-import { sweepArtifactNames } from './artifact-registry.js';
+import { artifactSpec } from './artifact-registry.js';
+import type { ArtifactGuard } from './artifact-registry.js';
 import {
   SWEEP_DEFAULT_TRASH_RETENTION,
   effectiveSweepConfig,
+  parseSweepArtifacts,
   sweepConfigPath,
   validateSweepRoot,
 } from './sweep-config.js';
@@ -72,7 +74,12 @@ import {
   sweepHome,
   withSweepInstanceLock,
 } from './sweep-state.js';
-import type { ResolvedSweepConfig, SweepReport, SweepTier } from './sweep-types.js';
+import type {
+  ResolvedSweepArtifact,
+  ResolvedSweepConfig,
+  SweepReport,
+  SweepTier,
+} from './sweep-types.js';
 
 export interface SweepCommandDependencies {
   json: (data: unknown) => void;
@@ -118,6 +125,18 @@ function collect(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
 
+/** CLI `--artifact` 的值：名字/模式，或 JSON 规则对象（定时任务固化用）。 */
+function parseCliArtifact(value: string): unknown {
+  if (!value.trimStart().startsWith('{')) return value;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    throw new GwmError('INVALID_ARGUMENT', `--artifact 的 JSON 规则解析失败：${value}`, {
+      artifact: value,
+    });
+  }
+}
+
 /**
  * 执行前必须告知的风险。`--yes` 跳过询问但不跳过告知。
  *
@@ -129,9 +148,14 @@ export function buildSweepRiskNotice(config: ResolvedSweepConfig): string {
   return [
     `即将删除以下范围内的 git-ignored 产物。删除方式：${mode}。`,
     ...config.roots.map(root => `  ${root}`),
-    config.artifacts
-      ? `产物名单：${config.artifacts.length ? config.artifacts.join(', ') : '（空，不回收产物）'}`
-      : `Tier：${config.tiers.join(', ')}`,
+    `Tier：${config.tiers.length ? config.tiers.join(', ') : '（空）'}`,
+    ...(config.artifacts.length
+      ? [
+          `附加产物：${config.artifacts
+            .map(artifact => `${artifact.name}${artifact.enabled ? '' : '（禁用）'}`)
+            .join(', ')}`,
+        ]
+      : []),
     `闲置阈值：${Math.round(config.idleForMs / 86_400_000)}d`,
     '',
     '产物目录是整体删除的，其中的 ignored 内容会一起消失，包括：',
@@ -439,19 +463,12 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
     for (const tier of tiers)
       if (!['regenerable', 'regenerable_expensive'].includes(tier))
         throw new GwmError('INVALID_ARGUMENT', `未知 tier：${tier}`, { tier });
-    const artifacts = (options.artifact as string[] | undefined) ?? [];
-    if (artifacts.length && tiers.length)
-      throw new GwmError('INVALID_ARGUMENT', '--artifact 与 --tier 互斥：名单模式取代分组模式', {
-        artifacts,
-        tiers,
-      });
-    const supported = sweepArtifactNames();
-    for (const artifact of artifacts)
-      if (!supported.includes(artifact))
-        throw new GwmError('INVALID_ARGUMENT', `未知产物名：${artifact}`, {
-          artifact,
-          supported,
-        });
+    const rawArtifacts = (options.artifact as string[] | undefined) ?? [];
+    const artifacts = rawArtifacts.length
+      ? parseSweepArtifacts(rawArtifacts.map(parseCliArtifact), (message, details = {}) => {
+          throw new GwmError('INVALID_ARGUMENT', message, details);
+        })
+      : undefined;
     // 单次覆盖：只影响本轮，不改配置。`scan` 与 `clean` 用同一个阈值，
     // 因此预览结论与真实执行始终一致。
     const idleForMs =
@@ -466,7 +483,7 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
       ...config,
       idleForMs,
       ...(tiers.length ? { tiers: tiers as SweepTier[] } : {}),
-      ...(artifacts.length ? { artifacts } : {}),
+      ...(artifacts ? { artifacts } : {}),
       // `--permanent` 只能**收窄**（把配置已允许的 permanent 保持住），不能把
       // trash 提升成永久删除。设计文档明确要求"仅当配置显式设置时可用"：一个
       // 命令行开关不该把可恢复操作变成不可恢复，也不该绕过配置这层审计痕迹。
@@ -601,7 +618,12 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
     .option('--config <file>', '显式指定配置文件，不依赖 cwd 或 SWEEP_CONFIG')
     .option('--idle-for <duration>', '本轮闲置阈值，覆盖配置；未知年龄一律不删')
     .option('--tier <tier>', '可重复：regenerable / regenerable_expensive', collect, [] as string[])
-    .option('--artifact <name>', '可重复：精确产物名单；与 --tier 互斥', collect, [] as string[])
+    .option(
+      '--artifact <name>',
+      '可重复：产物名或 JSON 规则；覆盖配置里的 artifacts，与 --tier 叠加',
+      collect,
+      [] as string[],
+    )
     .option('--yes', '确认执行删除')
     .option('--worktrees', '同时整棵回收闲置的 linked worktree（需配置 worktrees.enabled）')
     .option('--offline', '禁止任何 fetch：远端证明降级为本地已有引用，无法证明的跳过')
@@ -1541,13 +1563,42 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
  */
 export function buildSweepExtraArgs(config: ResolvedSweepConfig): string[] {
   const args: string[] = [];
-  if (config.artifacts) for (const artifact of config.artifacts) args.push('--artifact', artifact);
-  else for (const tier of config.tiers) args.push('--tier', tier);
+  for (const tier of config.tiers) args.push('--tier', tier);
+  for (const artifact of config.artifacts)
+    args.push('--artifact', formatSweepArtifactArg(artifact));
   // 与安装时配置一致；运行时仍须 worktrees.enabled，不因条目里的参数绕过授权。
   if (config.worktrees.enabled) args.push('--worktrees');
   const days = Math.round(config.idleForMs / 86_400_000);
   if (days > 0) args.push('--idle-for', `${days}d`);
   return args;
+}
+
+/** 守卫按集合比较，避免配置里 marker 顺序不同被误判成覆盖。 */
+function sameSweepArtifactGuard(a?: ArtifactGuard, b?: ArtifactGuard): boolean {
+  if (!a || !b) return a === b;
+  const normalize = (guard: ArtifactGuard): string =>
+    JSON.stringify({
+      nextTo: [...(guard.nextTo ?? [])].sort(),
+      nextToDirectory: [...(guard.nextToDirectory ?? [])].sort(),
+    });
+  return normalize(a) === normalize(b);
+}
+
+/** 定时任务里固化的 `--artifact` 值：无覆盖时用名字，否则用 JSON 规则。 */
+function formatSweepArtifactArg(artifact: ResolvedSweepArtifact): string {
+  const spec = artifactSpec(artifact.name);
+  const defaultTier = spec?.sweepTier ?? 'regenerable';
+  const defaultGuard = spec?.guard;
+  const plain =
+    artifact.enabled &&
+    artifact.tier === defaultTier &&
+    sameSweepArtifactGuard(artifact.guard, defaultGuard);
+  if (plain) return artifact.name;
+  const rule: Record<string, unknown> = { name: artifact.name };
+  if (artifact.tier !== defaultTier) rule.tier = artifact.tier;
+  if (!sameSweepArtifactGuard(artifact.guard, defaultGuard)) rule.guard = artifact.guard ?? null;
+  if (!artifact.enabled) rule.enabled = false;
+  return JSON.stringify(rule);
 }
 
 /**
