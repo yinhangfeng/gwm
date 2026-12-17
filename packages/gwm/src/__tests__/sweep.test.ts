@@ -239,6 +239,43 @@ describe('sweep config', () => {
         }),
       '至少要有一个 marker',
     );
+    expectConfigError(
+      () =>
+        resolveSweepConfig({
+          version: 2,
+          roots: [dir],
+          artifacts: [{ name: 'build', guard: { nextTo: ['..'] } }],
+        }),
+      '非空文件名',
+    );
+    expectConfigError(
+      () =>
+        resolveSweepConfig({
+          version: 2,
+          roots: [dir],
+          artifacts: [{ name: 'build', guard: false } as never],
+        }),
+      'guard 必须是对象或 null',
+    );
+  });
+
+  it('rejects registry entries that sweep deliberately does not reclaim', () => {
+    const dir = tempRoot();
+    for (const name of ['.cache', '*.test']) {
+      expectConfigError(
+        () => resolveSweepConfig({ version: 2, roots: [dir], artifacts: [name] }),
+        '不支持产物名',
+      );
+      expectConfigError(
+        () =>
+          resolveSweepConfig({
+            version: 2,
+            roots: [dir],
+            artifacts: [{ name, tier: 'regenerable' }],
+          }),
+        '不支持产物名',
+      );
+    }
   });
 
   it('combines tier groups with additive artifact rules', () => {
@@ -1037,8 +1074,26 @@ describe('sweep install args', () => {
       'regenerable',
       '--tier',
       'regenerable_expensive',
+      '--clear-artifacts',
       '--idle-for',
       '45d',
+    ]);
+  });
+
+  it('freezes empty tiers and artifacts so later config edits cannot change a scheduled run', async () => {
+    const { buildSweepExtraArgs } = await import('../sweep-commands.js');
+    const dir = tempRoot();
+    const config = resolveSweepConfig({
+      version: 2,
+      roots: [dir],
+      tiers: [],
+      artifacts: [],
+    });
+    expect(buildSweepExtraArgs(config)).toEqual([
+      '--clear-tiers',
+      '--clear-artifacts',
+      '--idle-for',
+      '30d',
     ]);
   });
 

@@ -268,10 +268,9 @@ function parseTiers(value: unknown): SweepTier[] {
 
 const ARTIFACT_RULE_FIELDS = new Set(['name', 'tier', 'guard', 'enabled']);
 
-function validateArtifactName(
-  name: unknown,
-  error: (message: string, details?: Record<string, unknown>) => never,
-): string {
+type ArtifactError = (message: string, details?: Record<string, unknown>) => never;
+
+function validateArtifactName(name: unknown, error: ArtifactError): string {
   if (typeof name !== 'string' || name.length === 0)
     error('sweep.artifacts 的 name 必须是非空字符串', { artifact: name });
   if (
@@ -287,30 +286,35 @@ function validateArtifactName(
   return name;
 }
 
-function parseArtifactMarkers(
-  value: unknown,
-  field: string,
-  error: (message: string, details?: Record<string, unknown>) => never,
-): string[] {
+function validateArtifactMarker(marker: unknown, field: string, error: ArtifactError): string {
+  if (
+    typeof marker !== 'string' ||
+    marker.length === 0 ||
+    marker === '.' ||
+    marker === '..' ||
+    marker.includes('/') ||
+    marker.includes('\\') ||
+    marker.includes('\0')
+  )
+    error(`sweep.artifacts 的 guard.${field} 必须是非空文件名`, { marker });
+  if (marker.includes('*') && !/^\*\.[^*]+$/.test(marker))
+    error(`sweep.artifacts 的 guard.${field} 只能是文件名或 *.suffix 模式`, { marker });
+  return marker;
+}
+
+function parseArtifactMarkers(value: unknown, field: string, error: ArtifactError): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value))
     error(`sweep.artifacts 的 guard.${field} 必须是字符串数组`, { field: value });
   const markers: string[] = [];
-  for (const marker of value) {
-    if (typeof marker !== 'string' || marker.length === 0 || marker.includes('/'))
-      error(`sweep.artifacts 的 guard.${field} 必须是非空文件名`, { marker });
-    markers.push(marker);
-  }
+  for (const marker of value) markers.push(validateArtifactMarker(marker, field, error));
   return markers;
 }
 
-function parseArtifactGuard(
-  value: unknown,
-  error: (message: string, details?: Record<string, unknown>) => never,
-): ArtifactGuard | undefined {
-  if (value === null || value === false) return undefined;
+function parseArtifactGuard(value: unknown, error: ArtifactError): ArtifactGuard | undefined {
+  if (value === null) return undefined;
   if (!value || typeof value !== 'object' || Array.isArray(value))
-    error('sweep.artifacts 的 guard 必须是对象、null 或 false', { guard: value });
+    error('sweep.artifacts 的 guard 必须是对象或 null', { guard: value });
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record))
     if (key !== 'nextTo' && key !== 'nextToDirectory')
@@ -334,7 +338,7 @@ function parseArtifactGuard(
  */
 export function parseSweepArtifacts(
   value: unknown,
-  error: (message: string, details?: Record<string, unknown>) => never = configError,
+  error: ArtifactError = configError,
 ): ResolvedSweepArtifact[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) error('sweep.artifacts 必须是数组', { artifacts: value });
@@ -374,6 +378,10 @@ export function parseSweepArtifacts(
     if (names.has(name)) error('sweep.artifacts 不能重复', { artifact: name });
     names.add(name);
     const spec = artifactSpec(name);
+    // 注册表里显式留空 `sweepTier` 的名字（`.cache`、`*.test`）是故意不回收的，
+    // 不能因为写进配置或对象覆盖 tier 就变成可回收产物。
+    if (spec && spec.sweepTier === undefined)
+      error(`sweep 不支持产物名：${name}`, { artifact: name });
     const resolvedTier = tier ?? spec?.sweepTier ?? 'regenerable';
     const resolvedGuard = guardSpecified ? guard : spec?.guard;
     artifacts.push({

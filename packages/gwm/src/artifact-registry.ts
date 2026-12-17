@@ -401,6 +401,26 @@ export function artifactNameMatches(name: string, pattern: string): boolean {
   return pattern.startsWith('*.') ? name.endsWith(pattern.slice(1)) : name === pattern;
 }
 
+/**
+ * 配置规则里匹配该名字的条目：精确名优先，其次第一个匹配的 `*.suffix` 模式。
+ *
+ * 扫描层与发现层共用同一套优先级，避免两处各写一遍匹配逻辑。
+ */
+export function artifactRuleForName<T extends { name: string }>(
+  name: string,
+  rules: readonly T[],
+): T | undefined {
+  let suffix: T | undefined;
+  for (const rule of rules) {
+    if (rule.name.startsWith('*.')) {
+      if (!suffix && artifactNameMatches(name, rule.name)) suffix = rule;
+    } else if (rule.name === name) {
+      return rule;
+    }
+  }
+  return suffix;
+}
+
 /** 所有 sweep 支持的名字（含目录、后缀模式与单文件），供配置白名单校验。 */
 export function sweepArtifactNames(): string[] {
   return ARTIFACT_REGISTRY.filter(spec => spec.sweepTier !== undefined).map(

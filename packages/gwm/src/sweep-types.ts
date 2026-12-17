@@ -21,7 +21,7 @@ export interface SweepArtifactRule {
   /** 覆盖分档；省略时沿用内置注册表，自定义名默认 `regenerable`。 */
   tier?: SweepTier;
   /** 覆盖守卫；`null` 显式去掉守卫，省略时沿用内置注册表。 */
-  guard?: ArtifactGuard | null | false;
+  guard?: ArtifactGuard | null;
   /** `false` 显式禁用该名字；默认 `true`。 */
   enabled?: boolean;
 }

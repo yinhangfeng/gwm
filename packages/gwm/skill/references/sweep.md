@@ -127,8 +127,9 @@ cwd 向上发现，定时任务的 cwd 与交互式 shell 不同会读到另一�
   与 `artifacts`（附加规则）叠加，不再互斥。`artifacts` 条目是字符串（目录名或
   `*.suffix` 模式）或对象 `{ "name", "tier"?, "guard"?, "enabled"? }`：字符串命中内置
   注册表时沿用 tier/guard，自定义名按 `regenerable` 目录、无守卫；对象可覆盖 tier/guard
-  （`"guard": null` 显式去掉守卫）或用 `"enabled": false` 禁用。显式条目不受 `tiers`
-  过滤；`tiers: []` + `artifacts` 表示只回收列出的产物，**允许空数组**。
+  （`"guard": null` 显式去掉守卫）或用 `"enabled": false` 禁用；注册表中故意不回收的
+  名字（如 `.cache`、`*.test`）仍拒绝。显式条目不受 `tiers` 过滤；`tiers: []` +
+  `artifacts` 表示只回收列出的产物，**允许空数组**。
 - `worktrees.enabled` 默认 `false`；`idleFor` 默认 `45d`，与产物阈值独立（比产物更保守）；
   `mode` 默认 `remove`（`git worktree remove`），可改 `trash`；`remoteProof` 默认
   `true`（删除前定向 fetch 一个分支）。

@@ -85,7 +85,8 @@ gc 作为命令、引擎、调度器、状态机、文档与测试**全部删除
 - `tiers`：按内置注册表分组选择未在 `artifacts` 中出现的名字。
 - `artifacts`：显式条目与 `tiers` 叠加；条目默认 `enabled: true`（不受 `tiers` 过滤），
   `enabled: false` 显式禁用；字符串条目沿用注册表 tier/guard，自定义名按 `regenerable`
-  目录、无守卫；对象可覆盖 `tier`/`guard`（`guard: null` 去掉守卫）。
+  目录、无守卫；对象可覆盖 `tier`/`guard`（`guard: null` 去掉守卫）。注册表中
+  `sweepTier` 为空的名字（如 `.cache`、`*.test`）仍拒绝，不能通过对象覆盖启用。
 - `tiers: []` + `artifacts`：只回收显式列出的产物。
 
 ## 5. 命令面

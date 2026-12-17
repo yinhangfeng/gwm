@@ -163,7 +163,7 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
   - 字符串条目命中内置注册表时沿用其 tier/guard；不在注册表里的名字按 `regenerable`
     目录、无守卫处理；**允许空数组**；
   - 对象可覆盖 `tier`、覆盖守卫（`"guard": null` 显式去掉守卫）、`"enabled": false`
-    显式禁用某个名字；
+    显式禁用某个名字；注册表中故意不回收的名字（如 `.cache`、`*.test`）仍拒绝；
   - 显式列出的条目不受 `tiers` 过滤；`tiers: []` + `artifacts` 表示只回收列出的产物。
     内置产物名单集中在 [`artifact-registry.ts`](src/artifact-registry.ts)。
 - **roots 必须显式给**，绝不默认 `$HOME`。`gwm sweep roots --suggest` 只建议不写入：

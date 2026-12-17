@@ -364,6 +364,19 @@ describe('sweep schedule CLI', () => {
     );
   });
 
+  it('--clear-tiers / --clear-artifacts 能把空规则固化进运行参数', async () => {
+    const f = fixture({ tiers: ['regenerable'], artifacts: ['.tool-cache'] });
+    f.scan.mockReturnValue({
+      mode: 'dry-run',
+      disposition: 'complete',
+      projects: [],
+      worktrees: { candidates: [] },
+      summary: { candidates: 0, scannedProjects: 0 },
+    });
+    await f.run(['clean', '--clear-tiers', '--clear-artifacts']);
+    expect(f.scan).toHaveBeenCalledWith(expect.objectContaining({ tiers: [], artifacts: [] }));
+  });
+
   it('移除自动运行授权不影响 worktree 的独立授权检查', async () => {
     const f = fixture({ worktrees: { enabled: false } });
     await expect(f.run(['clean', '--worktrees', '--yes'])).rejects.toMatchObject({

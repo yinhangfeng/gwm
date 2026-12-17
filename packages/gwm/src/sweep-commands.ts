@@ -463,12 +463,22 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
     for (const tier of tiers)
       if (!['regenerable', 'regenerable_expensive'].includes(tier))
         throw new GwmError('INVALID_ARGUMENT', `未知 tier：${tier}`, { tier });
+    const clearTiers = options.clearTiers === true;
+    if (tiers.length && clearTiers)
+      throw new GwmError('INVALID_ARGUMENT', '--tier 与 --clear-tiers 互斥', { tiers });
     const rawArtifacts = (options.artifact as string[] | undefined) ?? [];
+    const clearArtifacts = options.clearArtifacts === true;
+    if (rawArtifacts.length && clearArtifacts)
+      throw new GwmError('INVALID_ARGUMENT', '--artifact 与 --clear-artifacts 互斥', {
+        artifacts: rawArtifacts,
+      });
     const artifacts = rawArtifacts.length
       ? parseSweepArtifacts(rawArtifacts.map(parseCliArtifact), (message, details = {}) => {
           throw new GwmError('INVALID_ARGUMENT', message, details);
         })
-      : undefined;
+      : clearArtifacts
+        ? []
+        : undefined;
     // 单次覆盖：只影响本轮，不改配置。`scan` 与 `clean` 用同一个阈值，
     // 因此预览结论与真实执行始终一致。
     const idleForMs =
@@ -482,8 +492,8 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
     return {
       ...config,
       idleForMs,
-      ...(tiers.length ? { tiers: tiers as SweepTier[] } : {}),
-      ...(artifacts ? { artifacts } : {}),
+      ...(tiers.length ? { tiers: tiers as SweepTier[] } : clearTiers ? { tiers: [] } : {}),
+      ...(artifacts !== undefined ? { artifacts } : {}),
       // `--permanent` 只能**收窄**（把配置已允许的 permanent 保持住），不能把
       // trash 提升成永久删除。设计文档明确要求"仅当配置显式设置时可用"：一个
       // 命令行开关不该把可恢复操作变成不可恢复，也不该绕过配置这层审计痕迹。
@@ -624,6 +634,8 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
       collect,
       [] as string[],
     )
+    .addOption(new Option('--clear-tiers').hideHelp())
+    .addOption(new Option('--clear-artifacts').hideHelp())
     .option('--yes', '确认执行删除')
     .option('--worktrees', '同时整棵回收闲置的 linked worktree（需配置 worktrees.enabled）')
     .option('--offline', '禁止任何 fetch：远端证明降级为本地已有引用，无法证明的跳过')
@@ -1563,9 +1575,12 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
  */
 export function buildSweepExtraArgs(config: ResolvedSweepConfig): string[] {
   const args: string[] = [];
-  for (const tier of config.tiers) args.push('--tier', tier);
-  for (const artifact of config.artifacts)
-    args.push('--artifact', formatSweepArtifactArg(artifact));
+  if (config.tiers.length) for (const tier of config.tiers) args.push('--tier', tier);
+  else args.push('--clear-tiers');
+  if (config.artifacts.length)
+    for (const artifact of config.artifacts)
+      args.push('--artifact', formatSweepArtifactArg(artifact));
+  else args.push('--clear-artifacts');
   // 与安装时配置一致；运行时仍须 worktrees.enabled，不因条目里的参数绕过授权。
   if (config.worktrees.enabled) args.push('--worktrees');
   const days = Math.round(config.idleForMs / 86_400_000);

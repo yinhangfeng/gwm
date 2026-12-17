@@ -7,7 +7,7 @@
  */
 import { lstatSync, opendirSync, readdirSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
-import { ARTIFACT_REGISTRY, artifactNameMatches, artifactSpec } from './artifact-registry.js';
+import { ARTIFACT_REGISTRY, artifactRuleForName, artifactSpec } from './artifact-registry.js';
 import type { ArtifactGuard } from './artifact-registry.js';
 import { sweepGit } from './git-run.js';
 import { ScanBudget, InspectionError } from './manifest.js';
@@ -80,28 +80,8 @@ export function sweepTierEnabled(tier: SweepTier, enabled: readonly SweepTier[])
   return enabled.includes(tier);
 }
 
-/** 配置里匹配该名字的产物规则：精确名优先，其次第一个匹配的 `*.suffix` 模式。 */
-export function configuredSweepArtifact(
-  name: string,
-  artifacts: readonly ResolvedSweepArtifact[],
-): ResolvedSweepArtifact | undefined {
-  let suffix: ResolvedSweepArtifact | undefined;
-  for (const rule of artifacts) {
-    if (rule.name.startsWith('*.')) {
-      if (!suffix && artifactNameMatches(name, rule.name)) suffix = rule;
-    } else if (rule.name === name) {
-      return rule;
-    }
-  }
-  return suffix;
-}
-
 /** 一个名字在当前配置下的生效产物定义。 */
-export interface EffectiveSweepArtifact {
-  tier: SweepTier;
-  guard?: ArtifactGuard;
-  enabled: boolean;
-}
+export type EffectiveSweepArtifact = Omit<ResolvedSweepArtifact, 'name'>;
 
 /**
  * 解析一个目录/文件名是否产物、以及它的生效 tier / guard / 启用状态。
@@ -113,7 +93,7 @@ export function resolveSweepArtifact(
   name: string,
   config: Pick<ResolvedSweepConfig, 'tiers' | 'artifacts'>,
 ): EffectiveSweepArtifact | undefined {
-  const rule = configuredSweepArtifact(name, config.artifacts);
+  const rule = artifactRuleForName(name, config.artifacts);
   if (rule) {
     return {
       tier: rule.tier,
@@ -130,22 +110,6 @@ export function resolveSweepArtifact(
     ...(guard ? { guard } : {}),
     enabled: sweepTierEnabled(resolved, config.tiers),
   };
-}
-
-/**
- * 该名字在当前配置下是否可回收（仅看配置选择，不含安全门禁）。
- *
- * 配置规则优先；否则按内置注册表的 tier 与 `tiers` 判定。
- */
-export function sweepArtifactEnabled(
-  name: string,
-  tier: SweepTier | 'ambiguous',
-  config: Pick<ResolvedSweepConfig, 'tiers' | 'artifacts'>,
-): boolean {
-  const rule = configuredSweepArtifact(name, config.artifacts);
-  if (rule) return rule.enabled;
-  // 守卫名字的真实档位在注册表里，不能因为"带守卫"就默认按昂贵档关闭。
-  return sweepTierEnabled(resolveSweepTier(name, tier), config.tiers);
 }
 
 /**

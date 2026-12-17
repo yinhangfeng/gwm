@@ -8,7 +8,7 @@
  */
 import { lstatSync, opendirSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { ARTIFACT_REGISTRY, artifactNameMatches } from './artifact-registry.js';
+import { ARTIFACT_REGISTRY, artifactRuleForName } from './artifact-registry.js';
 import { ScanBudget, directoryName, InspectionError } from './manifest.js';
 import type {
   ResolvedSweepArtifact,
@@ -641,7 +641,7 @@ function mightContainRepository(
       const stat = lstatSync(child, { throwIfNoEntry: false });
       if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
       // 子目录本身是产物或依赖：不是仓库候选，不报告。
-      if (sweepArtifactTierName(name, artifacts)) continue;
+      if (isSweepArtifactName(name, artifacts)) continue;
       if (isFixtureComponent(name)) continue;
       // 再往下看一层：还有非产物、非依赖的目录，就值得报告。
       if (hasPlainSubdirectory(child, artifacts)) return true;
@@ -664,7 +664,7 @@ function hasPlainSubdirectory(path: string, artifacts: readonly ResolvedSweepArt
     for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
       const name = directoryName(entry.name);
       if (NEVER_DESCEND.has(name) || isBuiltinExcluded(name)) continue;
-      if (sweepArtifactTierName(name, artifacts)) continue;
+      if (isSweepArtifactName(name, artifacts)) continue;
       const stat = lstatSync(join(path, name), { throwIfNoEntry: false });
       if (stat?.isDirectory() && !stat.isSymbolicLink()) return true;
     }
@@ -678,9 +678,9 @@ function isFixtureComponent(name: string): boolean {
   return SWEEP_FIXTURE_COMPONENTS.includes(name);
 }
 
-/** 避免把 artifact-registry 的完整依赖拉进发现层。 */
-function sweepArtifactTierName(name: string, artifacts: readonly ResolvedSweepArtifact[]): boolean {
-  return ARTIFACT_NAMES.has(name) || artifacts.some(rule => artifactNameMatches(name, rule.name));
+/** 注册表里的全部名字或当前配置的附加规则命中时，视为产物名并剪枝。 */
+function isSweepArtifactName(name: string, artifacts: readonly ResolvedSweepArtifact[]): boolean {
+  return ARTIFACT_NAMES.has(name) || artifactRuleForName(name, artifacts) !== undefined;
 }
 
 /**

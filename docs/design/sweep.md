@@ -134,7 +134,7 @@ crontab 后端仍使用唯一 marker，重跑原地替换而非追加；从当�
 - `roots` 之间不得互相嵌套（`/a` 与 `/a/b` 同时出现 → 报错）。
 - `scanWindow` / `olderThan` / `trashRetention`：正整数 + `ms|s|m|h|d`，复用 `parseGcDuration`。
 - `olderThan >= scanWindow`，否则报错。
-- `tiers` 只能取 `regenerable` / `regenerable_expensive`；空数组报错。
+- `tiers` 只能取 `regenerable` / `regenerable_expensive`；允许空数组（`tiers: []` 配合 `artifacts` 表示只回收显式列出的产物）。
 - `mode` 只能取 `trash` / `permanent`。定时执行永久删除仍须显式配置 `mode: "permanent"`，不再附加无人值守授权开关。
 - `exclude`：目录名（任意深度）或相对 root 的路径前缀。内置排除见 §5，不可被配置移除。
 - 旧配置 `allowUnattended` 兼容读取但忽略，不进入生效配置，也不是执行或调度授权开关。
