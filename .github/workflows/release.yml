@@ -105,7 +105,18 @@ jobs:
               pnpm --filter "${pkg_name}" publish --tag "$NPM_DIST_TAG" --no-git-checks
               # fail-closed：pnpm 在部分 4xx（例如 trusted publisher 没配好导致 npm 回 404）
               # 下仍会打印「Published package」，必须回读 registry 确认真的落库。
-              if ! npm view "${pkg_name}@${RELEASE_VERSION}" version >/dev/null 2>&1; then
+              # npm 发布后元数据有传播延迟（实测约 1-2 分钟），立即回读会误报 404，
+              # 因此按固定间隔重试，超过窗口仍未出现才判定失败。
+              published=false
+              for attempt in $(seq 1 36); do
+                if npm view "${pkg_name}@${RELEASE_VERSION}" version --prefer-online >/dev/null 2>&1; then
+                  published=true
+                  break
+                fi
+                echo "等待 ${pkg_name}@${RELEASE_VERSION} 出现在 registry（第 ${attempt}/36 次）…"
+                sleep 5
+              done
+              if [ "$published" != true ]; then
                 echo "${pkg_name}@${RELEASE_VERSION} 未出现在 registry：发布失败（检查 trusted publisher / token 权限）" >&2
                 exit 1
               fi
