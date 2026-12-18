@@ -188,6 +188,15 @@ describe('sweep schedule CLI', () => {
     expect(f.crontab.read()).toContain('every 2 days at 04:15');
   });
 
+  it('--cron 写进 crontab 并拒绝与 --at/--every 混用', async () => {
+    const f = fixture();
+    await f.run(scheduleArgs(['--cron', '0 3 * * 1-5']));
+    expect(f.crontab.read()).toContain('0 3 * * 1-5 ');
+    await expect(
+      f.run(scheduleArgs(['--cron', '0 3 * * 1-5', '--at', '03:30'])),
+    ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
   it('真实 CLI 的 schedule --dry-run 无需 --yes，且保留单份 JSON 输出', () => {
     const f = fixture({ allowUnattended: false });
     const cli = new URL('../../dev-bin/gwm-src.mjs', import.meta.url);

@@ -864,6 +864,47 @@ describe('sweep cron plan', () => {
     }
   });
 
+  it('converts limited cron expressions for all schedulers', async () => {
+    const { resolveSweepSchedule } = await import('../sweep-cron.js');
+    const daily = resolveSweepSchedule({ cron: '0 3 * * *' });
+    expect(daily.cron).toBe('0 3 * * *');
+    expect(daily.systemdCalendar).toBe('*-*-* 03:00:00');
+    expect(daily.launchd).toEqual([{ hour: 3, minute: 0 }]);
+
+    const every2 = resolveSweepSchedule({ cron: '30 4 */2 * *' });
+    expect(every2.systemdCalendar).toBe('*-*-01/2 04:30:00');
+    expect(every2.launchd.map(entry => entry.day)).toEqual([
+      1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31,
+    ]);
+
+    const dom = resolveSweepSchedule({ cron: '0 3 1,15 * *' });
+    expect(dom.systemdCalendar).toBe('*-*-01,15 03:00:00');
+    expect(dom.launchd.map(entry => entry.day)).toEqual([1, 15]);
+
+    const weekdays = resolveSweepSchedule({ cron: '0 3 * * 1-5' });
+    expect(weekdays.systemdCalendar).toBe('Mon,Tue,Wed,Thu,Fri *-*-* 03:00:00');
+    expect(weekdays.launchd.map(entry => entry.weekday)).toEqual([1, 2, 3, 4, 5]);
+
+    const sunday = resolveSweepSchedule({ cron: '0 3 * * 7' });
+    expect(sunday.systemdCalendar).toBe('Sun *-*-* 03:00:00');
+    expect(sunday.launchd.map(entry => entry.weekday)).toEqual([0]);
+  });
+
+  it('rejects unsupported cron expressions', async () => {
+    const { resolveSweepSchedule } = await import('../sweep-cron.js');
+    for (const bad of [
+      '0 3 * *',
+      '* 3 * * *',
+      '0 3 1 1 *',
+      '0 3 1 * 1',
+      '0 3 * * MON',
+      '0 3 * * */2',
+    ]) {
+      expect(() => resolveSweepSchedule({ cron: bad })).toThrow();
+    }
+    expect(() => resolveSweepSchedule({ cron: '0 3 * * *', at: '03:00' })).toThrow(/互斥/);
+  });
+
   it('supports an every-N-days cron schedule', async () => {
     const { parseCronTime, parseEveryDays } = await import('../sweep-cron.js');
     expect(parseCronTime('03:30', 2).schedule).toBe('30 3 */2 * *');
@@ -961,6 +1002,18 @@ describe('sweep systemd units', () => {
         configPath: '/c',
       }),
     ).toThrow();
+  });
+
+  it('writes a cron-derived calendar expression when requested', async () => {
+    const { buildSweepSystemdUnits } = await import('../sweep-systemd.js');
+    const units = buildSweepSystemdUnits({
+      cron: '0 3 * * 1-5',
+      home: '/home/me',
+      stateRoot: '/s',
+      configPath: '/c',
+    });
+    expect(units.timer).toContain('OnCalendar=Mon,Tue,Wed,Thu,Fri *-*-* 03:00:00');
+    expect(units.timer).toContain('cron 0 3 * * 1-5');
   });
 
   it('writes a every-N-days calendar expression when requested', async () => {
@@ -1179,6 +1232,20 @@ describe('sweep launchd units', () => {
     expect(plist).toContain('<string>90d</string>');
     expect(plist).toContain('<key>StandardOutPath</key>');
     expect(plist).toContain('<key>LowPriorityIO</key>');
+  });
+
+  it('writes cron-derived weekday calendar entries', async () => {
+    const { buildSweepLaunchdPlist } = await import('../sweep-launchd.js');
+    const plist = buildSweepLaunchdPlist({
+      cron: '0 3 * * 1-5',
+      home: '/Users/me',
+      stateRoot: '/Users/me/state',
+      configPath: '/Users/me/.gwm-sweep.json',
+    });
+    expect(plist).toContain('<key>Weekday</key><integer>1</integer>');
+    expect(plist).toContain('<key>Weekday</key><integer>5</integer>');
+    expect(plist).not.toContain('<key>Weekday</key><integer>6</integer>');
+    expect(plist).not.toContain('<key>Day</key>');
   });
 
   it('writes multiple calendar entries when running every N days', async () => {
@@ -2236,6 +2303,18 @@ describe('sweep security regressions', () => {
     expect(after).toContain('backup.sh');
     expect(after).toContain('other-tool.sh');
     expect(after).toContain('monitor.sh');
+  });
+
+  it('writes a raw cron expression line', async () => {
+    const { buildSweepCronEntry } = await import('../sweep-cron.js');
+    const entry = buildSweepCronEntry({
+      cron: '0 3 * * 1-5',
+      home: '/home/me',
+      stateRoot: '/home/me/state',
+      configPath: '/home/me/sweep.json',
+    });
+    expect(entry.line.startsWith('0 3 * * 1-5 ')).toBe(true);
+    expect(entry.marker).toContain('cron 0 3 * * 1-5');
   });
 
   it('writes a every-N-days cron line', async () => {

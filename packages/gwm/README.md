@@ -113,6 +113,7 @@ gwm sweep log --tail 50                          # 动作日志
 gwm sweep roots --suggest                        # 从现有 gwm 配置反推候选 roots（只读）
 gwm sweep schedule --at 03:30                    # 直接注册并启用每日任务
 gwm sweep schedule --at 03:30 --every 2          # 每 2 天运行一次
+gwm sweep schedule --cron '0 3 * * 1-5'          # 有限 cron 表达式（工作日 03:00）
 gwm sweep schedule --dry-run                    # 只预览调度计划
 gwm sweep unschedule                             # 注销所有后端的 sweep 定时任务
 
@@ -129,7 +130,11 @@ gwm sweep trash purge --dry-run                  # 哪些批次已过期
 
 `schedule` 是显式启用命令，无需 `--yes`、交互确认或预先授权；`--at` 默认本地时间
 `03:30`，`--every <days>` 默认 `1`（每日，可设为每 N 天一次），支持 `--config`、
-`--dry-run`、`--no-verify` 与 `--json`。`unschedule` 同时
+`--dry-run`、`--no-verify` 与 `--json`。`--cron <expr>` 接受有限的 5 段 cron 表达式
+（与 `--at`/`--every` 互斥）：分钟/小时为单个整数，月字段必须为 `*`，日字段支持整数、
+列表、范围与 `*/N`，周字段支持整数、列表与范围（`0`/`7` 均为周日），不能同时限制日
+与周；systemd/launchd 会转换为对应的 `OnCalendar`/`StartCalendarInterval`，crontab
+直接写入表达式。`unschedule` 同时
 注销 systemd、launchd、crontab 中本工具的任务，支持 `--dry-run` / `--json`；两者均
 不修改 `worktrees.enabled`。
 

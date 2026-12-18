@@ -49,7 +49,7 @@ gwm sweep scan    [--root <dir>]... [--days 30] [--all] [--json]
 gwm sweep clean   [--root <dir>]... [--older-than 90d] [--tier <t>]... [--yes] [--permanent] [--json]
 gwm sweep status  [--json]
 gwm sweep log     [--tail 50] [--json]
-gwm sweep schedule   [--at HH:MM] [--every N] [--backend auto|systemd|launchd|crontab]
+gwm sweep schedule   [--at HH:MM] [--every N] [--cron EXPR] [--backend auto|systemd|launchd|crontab]
                      [--config <file>] [--dry-run] [--no-verify] [--json]
 gwm sweep unschedule [--dry-run] [--json]
 ```
@@ -87,7 +87,7 @@ gwm sweep unschedule [--dry-run] [--json]
 
 `schedule` 显式命令直接注册并启用每日任务：无需 `--yes`、无交互确认、无需预先启用授权。
 
-- `--at HH:MM` 默认本地时间 `03:30`；`--every N` 每 N 天运行一次（1-31，默认 1 即每日）。
+- `--at HH:MM` 默认本地时间 `03:30`；`--every N` 每 N 天运行一次（1-31，默认 1 即每日）；`--cron EXPR` 与 `--at`/`--every` 互斥，只支持有限 5 段表达式（分钟/小时单个整数、月字段 `*`、日字段支持整数/列表/范围/步长、周字段支持整数/列表/范围且 `0`/`7` 为周日、不能同时限制日与周），分别转换为 systemd `OnCalendar`、launchd `StartCalendarInterval` 与 crontab 表达式。
 - `--backend auto|systemd|launchd|crontab` 默认 `auto`：macOS 选 launchd，Linux 优先 systemd user timer，不可用时回退 crontab。
 - `--config` 固定已有机器配置文件；该文件必须含显式 roots，调度命令不创建或改写配置。
 - `--dry-run` 只打印计划，不注册、启用或注销任务；`--json` 输出稳定 envelope。

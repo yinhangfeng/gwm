@@ -25,9 +25,8 @@ import { join } from 'node:path';
 import { GwmError } from './errors.js';
 import {
   assertSchedulerSafe,
-  parseCronTime,
-  parseEveryDays,
   resolveGwmBinary,
+  resolveSweepSchedule,
   sweepCronPath,
 } from './sweep-cron.js';
 
@@ -66,17 +65,22 @@ function escapeXml(value: string): string {
  * 与 systemd 后端保持同样的"完全自描述"约束。
  */
 export function buildSweepLaunchdPlist(options: {
-  at: string;
+  at?: string;
   /** 每 N 天执行一次；默认 1（每日）。 */
   every?: number;
+  /** 5 段 cron 表达式；与 `at`/`every` 互斥。 */
+  cron?: string;
   home: string;
   stateRoot: string;
   configPath: string;
   extraArgs?: readonly string[];
   label?: string;
 }): string {
-  const every = parseEveryDays(options.every ?? 1);
-  const { at } = parseCronTime(options.at, every);
+  const schedule = resolveSweepSchedule({
+    at: options.at,
+    every: options.every,
+    cron: options.cron,
+  });
   // 换行会让 plist 的 `<string>` 非法，launchd 直接拒绝加载。
   for (const [field, value] of [
     ['home', options.home],
@@ -84,7 +88,6 @@ export function buildSweepLaunchdPlist(options: {
     ['configPath', options.configPath],
   ] as const)
     assertSchedulerSafe(value, field);
-  const [hour, minute] = at.split(':').map(Number) as [number, number];
   const label = options.label ?? SWEEP_LAUNCHD_LABEL;
   const gwm = resolveGwmBinary();
   const path = sweepCronPath(gwm.binDir);
@@ -101,29 +104,34 @@ export function buildSweepLaunchdPlist(options: {
     ...(options.extraArgs ?? []),
   ];
 
-  const calendarLines =
-    every === 1
-      ? [
-          '  <key>StartCalendarInterval</key>',
-          '  <dict>',
-          `    <key>Hour</key><integer>${hour}</integer>`,
-          `    <key>Minute</key><integer>${minute}</integer>`,
-          '  </dict>',
-        ]
-      : [
-          '  <key>StartCalendarInterval</key>',
-          '  <array>',
-          ...Array.from({ length: Math.ceil(31 / every) }, (_, index) => 1 + index * every)
-            .filter(day => day <= 31)
-            .flatMap(day => [
-              '    <dict>',
-              `      <key>Day</key><integer>${day}</integer>`,
-              `      <key>Hour</key><integer>${hour}</integer>`,
-              `      <key>Minute</key><integer>${minute}</integer>`,
-              '    </dict>',
-            ]),
-          '  </array>',
-        ];
+  const entries = schedule.launchd;
+  const singleDaily =
+    entries.length === 1 && entries[0]!.day === undefined && entries[0]!.weekday === undefined;
+  const calendarLines = singleDaily
+    ? [
+        '  <key>StartCalendarInterval</key>',
+        '  <dict>',
+        `    <key>Hour</key><integer>${entries[0]!.hour}</integer>`,
+        `    <key>Minute</key><integer>${entries[0]!.minute}</integer>`,
+        '  </dict>',
+      ]
+    : [
+        '  <key>StartCalendarInterval</key>',
+        '  <array>',
+        ...entries.flatMap(entry => [
+          '    <dict>',
+          ...(entry.day !== undefined
+            ? [`      <key>Day</key><integer>${entry.day}</integer>`]
+            : []),
+          ...(entry.weekday !== undefined
+            ? [`      <key>Weekday</key><integer>${entry.weekday}</integer>`]
+            : []),
+          `      <key>Hour</key><integer>${entry.hour}</integer>`,
+          `      <key>Minute</key><integer>${entry.minute}</integer>`,
+          '    </dict>',
+        ]),
+        '  </array>',
+      ];
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -242,8 +250,9 @@ export interface SweepLaunchdInstallResult {
  * `verify` 回调在加载成功后执行；返回失败会触发回滚。
  */
 export function installSweepLaunchdAgent(options: {
-  at: string;
+  at?: string;
   every?: number;
+  cron?: string;
   home: string;
   stateRoot: string;
   configPath: string;

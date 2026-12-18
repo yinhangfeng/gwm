@@ -14,9 +14,8 @@ import { join } from 'node:path';
 import { GwmError } from './errors.js';
 import {
   assertSchedulerSafe,
-  parseCronTime,
-  parseEveryDays,
   resolveGwmBinary,
+  resolveSweepSchedule,
   sweepCronPath,
 } from './sweep-cron.js';
 
@@ -71,17 +70,22 @@ export interface SweepSystemdUnits {
  * 这类问题在生成阶段就被排除。
  */
 export function buildSweepSystemdUnits(options: {
-  at: string;
+  at?: string;
   /** 每 N 天执行一次；默认 1（每日）。 */
   every?: number;
+  /** 5 段 cron 表达式；与 `at`/`every` 互斥。 */
+  cron?: string;
   home: string;
   stateRoot: string;
   configPath: string;
   /** 额外传给 `clean` 的参数，例如 tier 选择。 */
   extraArgs?: readonly string[];
 }): SweepSystemdUnits {
-  const every = parseEveryDays(options.every ?? 1);
-  const { at } = parseCronTime(options.at);
+  const schedule = resolveSweepSchedule({
+    at: options.at,
+    every: options.every,
+    cron: options.cron,
+  });
   // 换行能伪造 systemd 指令；引号挡不住，必须在生成前拒绝。
   for (const [field, value] of [
     ['home', options.home],
@@ -89,7 +93,6 @@ export function buildSweepSystemdUnits(options: {
     ['configPath', options.configPath],
   ] as const)
     assertSchedulerSafe(value, field);
-  const [hour, minute] = at.split(':').map(Number) as [number, number];
   const gwm = resolveGwmBinary();
   const path = sweepCronPath(gwm.binDir);
   const log = join(options.stateRoot, 'cron.log');
@@ -123,14 +126,12 @@ export function buildSweepSystemdUnits(options: {
     '',
   ].join('\n');
 
-  const dayField = every === 1 ? '*' : `01/${every}`;
-  const cadence = every === 1 ? 'daily' : `every ${every} days`;
   const timer = [
     '[Unit]',
-    `Description=gwm sweep: reclaim idle build artifacts ${cadence} at ${at}`,
+    `Description=gwm sweep: reclaim idle build artifacts ${schedule.label}`,
     '',
     '[Timer]',
-    `OnCalendar=*-*-${dayField} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`,
+    `OnCalendar=${schedule.systemdCalendar}`,
     // 错过运行（关机/休眠）时在下次启动后补跑一次；systemd 记录上次触发时间，
     // 不会因为多次重启重复执行。
     'Persistent=true',
@@ -241,8 +242,9 @@ export interface SweepSystemdInstallResult {
  * 避免留下"timer 已 enable 但 service 内容错误"的半装状态。
  */
 export function installSweepSystemdTimer(options: {
-  at: string;
+  at?: string;
   every?: number;
+  cron?: string;
   home: string;
   stateRoot: string;
   configPath: string;
