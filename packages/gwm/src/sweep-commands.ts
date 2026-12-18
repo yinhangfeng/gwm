@@ -22,6 +22,7 @@ import {
 import {
   assertSchedulerSafe,
   buildSweepCronEntry,
+  parseEveryDays,
   planInstall,
   planUninstall,
   readCrontab,
@@ -969,9 +970,10 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
 
   sweep
     .command('schedule')
-    .description('注册并启用每日定时清理（按平台选择 systemd / launchd / crontab）')
+    .description('注册并启用定时清理（按平台选择 systemd / launchd / crontab）')
     .option('--config <file>', '显式指定配置文件；会写进定时任务条目')
-    .option('--at <HH:MM>', '每日执行时间', DEFAULT_CRON_AT)
+    .option('--at <HH:MM>', '执行时间（本地时间）', DEFAULT_CRON_AT)
+    .option('--every <days>', '每 N 天执行一次；默认 1（每日）', '1')
     .option('--backend <kind>', 'auto | systemd | launchd | crontab（默认 auto）', 'auto')
     .option('--no-verify', '跳过安装后的自检扫描')
     .option('--dry-run', '只打印将写入的条目，不修改任何调度器')
@@ -980,6 +982,8 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
       const configPath = configPathOf(options);
       const config = effectiveSweepConfig([], configPath);
       const at = String(options.at ?? DEFAULT_CRON_AT);
+      const every = parseEveryDays(options.every ?? 1);
+      const cadence = every === 1 ? '每天' : `每 ${every} 天`;
       const backend = resolveSchedulerBackend(String(options.backend ?? 'auto'));
       const home = sweepHome();
       const extraArgs = buildSweepExtraArgs(config);
@@ -987,6 +991,7 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
       // 先生成计划（两种后端都生成，便于 --dry-run 展示与错误时给出替代方案）。
       const systemdUnits = buildSweepSystemdUnits({
         at,
+        every,
         home,
         stateRoot: state.root,
         configPath,
@@ -994,6 +999,7 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
       });
       const cronEntry = buildSweepCronEntry({
         at,
+        every,
         home,
         stateRoot: state.root,
         configPath,
@@ -1012,6 +1018,7 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
         let verification: { ok: boolean; reason?: string; detail?: string } | undefined;
         const result = installSweepSystemdTimer({
           at,
+          every,
           home,
           stateRoot: state.root,
           configPath,
@@ -1044,7 +1051,7 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
           deps.text(
             options.dryRun
               ? `${systemdUnits.timer}\n${systemdUnits.service}`
-              : `已安装 ${SWEEP_SYSTEMD_TIMER}（每天 ${at}）\n${result.timerFile}\n${result.serviceFile}`,
+              : `已安装 ${SWEEP_SYSTEMD_TIMER}（${cadence} ${at}）\n${result.timerFile}\n${result.serviceFile}`,
           );
         return;
       }
@@ -1054,6 +1061,7 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
         let verification: { ok: boolean; reason?: string; detail?: string } | undefined;
         const result = installSweepLaunchdAgent({
           at,
+          every,
           home,
           stateRoot: state.root,
           configPath,
@@ -1086,7 +1094,7 @@ export function registerSweepCommands(program: Command, deps: SweepCommandDepend
           deps.text(
             options.dryRun
               ? result.plist
-              : `已安装 ${SWEEP_LAUNCHD_LABEL}（每天 ${at}）\n${result.plistPath}`,
+              : `已安装 ${SWEEP_LAUNCHD_LABEL}（${cadence} ${at}）\n${result.plistPath}`,
           );
         return;
       }

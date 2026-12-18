@@ -26,6 +26,7 @@ import { GwmError } from './errors.js';
 import {
   assertSchedulerSafe,
   parseCronTime,
+  parseEveryDays,
   resolveGwmBinary,
   sweepCronPath,
 } from './sweep-cron.js';
@@ -66,13 +67,16 @@ function escapeXml(value: string): string {
  */
 export function buildSweepLaunchdPlist(options: {
   at: string;
+  /** 每 N 天执行一次；默认 1（每日）。 */
+  every?: number;
   home: string;
   stateRoot: string;
   configPath: string;
   extraArgs?: readonly string[];
   label?: string;
 }): string {
-  const { at } = parseCronTime(options.at);
+  const every = parseEveryDays(options.every ?? 1);
+  const { at } = parseCronTime(options.at, every);
   // 换行会让 plist 的 `<string>` 非法，launchd 直接拒绝加载。
   for (const [field, value] of [
     ['home', options.home],
@@ -97,6 +101,30 @@ export function buildSweepLaunchdPlist(options: {
     ...(options.extraArgs ?? []),
   ];
 
+  const calendarLines =
+    every === 1
+      ? [
+          '  <key>StartCalendarInterval</key>',
+          '  <dict>',
+          `    <key>Hour</key><integer>${hour}</integer>`,
+          `    <key>Minute</key><integer>${minute}</integer>`,
+          '  </dict>',
+        ]
+      : [
+          '  <key>StartCalendarInterval</key>',
+          '  <array>',
+          ...Array.from({ length: Math.ceil(31 / every) }, (_, index) => 1 + index * every)
+            .filter(day => day <= 31)
+            .flatMap(day => [
+              '    <dict>',
+              `      <key>Day</key><integer>${day}</integer>`,
+              `      <key>Hour</key><integer>${hour}</integer>`,
+              `      <key>Minute</key><integer>${minute}</integer>`,
+              '    </dict>',
+            ]),
+          '  </array>',
+        ];
+
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -115,11 +143,7 @@ export function buildSweepLaunchdPlist(options: {
     '    <key>LANG</key><string>C.UTF-8</string>',
     '    <key>LC_ALL</key><string>C.UTF-8</string>',
     '  </dict>',
-    '  <key>StartCalendarInterval</key>',
-    '  <dict>',
-    `    <key>Hour</key><integer>${hour}</integer>`,
-    `    <key>Minute</key><integer>${minute}</integer>`,
-    '  </dict>',
+    ...calendarLines,
     // 登录时跑一次：launchd 没有 systemd 的 Persistent=true，休眠错过的运行不会补，
     // 这是最接近的替代。重复执行由 sweep 自身的冷却与状态判定兜住。
     '  <key>RunAtLoad</key>',
@@ -219,6 +243,7 @@ export interface SweepLaunchdInstallResult {
  */
 export function installSweepLaunchdAgent(options: {
   at: string;
+  every?: number;
   home: string;
   stateRoot: string;
   configPath: string;

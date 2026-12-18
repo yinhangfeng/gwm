@@ -863,6 +863,16 @@ describe('sweep cron plan', () => {
       expect(() => parseCronTime(bad)).toThrow();
     }
   });
+
+  it('supports an every-N-days cron schedule', async () => {
+    const { parseCronTime, parseEveryDays } = await import('../sweep-cron.js');
+    expect(parseCronTime('03:30', 2).schedule).toBe('30 3 */2 * *');
+    expect(parseCronTime('23:59', 3).schedule).toBe('59 23 */3 * *');
+    expect(parseEveryDays(2)).toBe(2);
+    for (const bad of [0, -1, 1.5, 32, 'x']) {
+      expect(() => parseEveryDays(bad)).toThrow();
+    }
+  });
 });
 
 describe('sweep state', () => {
@@ -951,6 +961,19 @@ describe('sweep systemd units', () => {
         configPath: '/c',
       }),
     ).toThrow();
+  });
+
+  it('writes a every-N-days calendar expression when requested', async () => {
+    const { buildSweepSystemdUnits } = await import('../sweep-systemd.js');
+    const units = buildSweepSystemdUnits({
+      at: '03:30',
+      every: 2,
+      home: '/home/me',
+      stateRoot: '/s',
+      configPath: '/c',
+    });
+    expect(units.timer).toContain('OnCalendar=*-*-01/2 03:30:00');
+    expect(units.timer).toContain('every 2 days at 03:30');
   });
 });
 
@@ -1156,6 +1179,24 @@ describe('sweep launchd units', () => {
     expect(plist).toContain('<string>90d</string>');
     expect(plist).toContain('<key>StandardOutPath</key>');
     expect(plist).toContain('<key>LowPriorityIO</key>');
+  });
+
+  it('writes multiple calendar entries when running every N days', async () => {
+    const { buildSweepLaunchdPlist } = await import('../sweep-launchd.js');
+    const plist = buildSweepLaunchdPlist({
+      at: '03:30',
+      every: 2,
+      home: '/Users/me',
+      stateRoot: '/Users/me/state',
+      configPath: '/Users/me/.gwm-sweep.json',
+    });
+    expect(plist).toContain('<key>StartCalendarInterval</key>');
+    expect(plist).toContain('<array>');
+    expect(plist).toContain('<key>Day</key><integer>1</integer>');
+    expect(plist).toContain('<key>Day</key><integer>3</integer>');
+    expect(plist).toContain('<key>Day</key><integer>31</integer>');
+    expect(plist).not.toContain('<key>Day</key><integer>2</integer>');
+    expect(plist).toContain('<key>Hour</key><integer>3</integer>');
   });
 
   it('escapes XML metacharacters instead of emitting a malformed plist', async () => {
@@ -2195,6 +2236,19 @@ describe('sweep security regressions', () => {
     expect(after).toContain('backup.sh');
     expect(after).toContain('other-tool.sh');
     expect(after).toContain('monitor.sh');
+  });
+
+  it('writes a every-N-days cron line', async () => {
+    const { buildSweepCronEntry } = await import('../sweep-cron.js');
+    const entry = buildSweepCronEntry({
+      at: '03:30',
+      every: 2,
+      home: '/home/me',
+      stateRoot: '/home/me/state',
+      configPath: '/home/me/sweep.json',
+    });
+    expect(entry.line.startsWith('30 3 */2 * * ')).toBe(true);
+    expect(entry.marker).toContain('every 2 days at 03:30');
   });
 
   it('escapes % in crontab values because cron treats it as a separator', async () => {

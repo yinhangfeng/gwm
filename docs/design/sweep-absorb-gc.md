@@ -98,7 +98,7 @@ gwm sweep clean   [--root <dir>]... [--older-than D] [--tier T]... [--artifact N
 gwm sweep status  [--json]
 gwm sweep log     [--tail N]
 gwm sweep roots   --suggest
-gwm sweep schedule [--at HH:MM] [--backend auto|systemd|launchd|crontab]
+gwm sweep schedule [--at HH:MM] [--every N] [--backend auto|systemd|launchd|crontab]
                    [--config <file>] [--dry-run] [--no-verify] [--json]
 gwm sweep unschedule [--dry-run] [--json]
 ```
@@ -114,7 +114,7 @@ gwm sweep unschedule [--dry-run] [--json]
 调度契约：
 
 1. `schedule` 使用已有、完整校验的机器配置与显式 roots，直接注册并启用每日任务；无需 `--yes`、无交互确认、无需预先启用授权。
-2. `--at` 默认本地时间 `03:30`；保留 `--backend`、`--config`、`--dry-run`、`--no-verify`、`--json`。默认仍做安装后只读扫描自检，失败回滚。
+2. `--at` 默认本地时间 `03:30`；`--every N` 每 N 天运行一次（1-31，默认 1）；保留 `--backend`、`--config`、`--dry-run`、`--no-verify`、`--json`。默认仍做安装后只读扫描自检，失败回滚。
 3. `unschedule` 沿用原卸载实现，同时注销 systemd、launchd、crontab 的 sweep 任务，保留其它任务。
 4. 两个调度命令均不改写配置；`worktrees.enabled` 仍是独立的显式配置，不会被自动开启或关闭。
 5. 手动 `clean` 默认 dry-run，`--yes` 才执行；保留隐藏的定时运行模式 `--auto`，不再检查旧无人值守授权字段，冷却与既有 offline 规则保持不变。

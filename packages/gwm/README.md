@@ -112,6 +112,7 @@ gwm sweep status --json                          # 配置/阈值/上次运行/�
 gwm sweep log --tail 50                          # 动作日志
 gwm sweep roots --suggest                        # 从现有 gwm 配置反推候选 roots（只读）
 gwm sweep schedule --at 03:30                    # 直接注册并启用每日任务
+gwm sweep schedule --at 03:30 --every 2          # 每 2 天运行一次
 gwm sweep schedule --dry-run                    # 只预览调度计划
 gwm sweep unschedule                             # 注销所有后端的 sweep 定时任务
 
@@ -127,7 +128,8 @@ gwm sweep trash purge --dry-run                  # 哪些批次已过期
 `.Trash-<uid>` 也参与清理。
 
 `schedule` 是显式启用命令，无需 `--yes`、交互确认或预先授权；`--at` 默认本地时间
-`03:30`，支持 `--config`、`--dry-run`、`--no-verify` 与 `--json`。`unschedule` 同时
+`03:30`，`--every <days>` 默认 `1`（每日，可设为每 N 天一次），支持 `--config`、
+`--dry-run`、`--no-verify` 与 `--json`。`unschedule` 同时
 注销 systemd、launchd、crontab 中本工具的任务，支持 `--dry-run` / `--json`；两者均
 不修改 `worktrees.enabled`。
 

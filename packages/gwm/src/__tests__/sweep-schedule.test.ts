@@ -181,6 +181,13 @@ describe('sweep schedule CLI', () => {
     expect(readFileSync(f.configFile, 'utf8')).toBe(f.originalConfig);
   });
 
+  it('--every 传给调度器并写进 crontab 的日期字段', async () => {
+    const f = fixture();
+    await f.run(scheduleArgs(['--at', '04:15', '--every', '2']));
+    expect(f.crontab.read()).toContain('15 4 */2 * *');
+    expect(f.crontab.read()).toContain('every 2 days at 04:15');
+  });
+
   it('真实 CLI 的 schedule --dry-run 无需 --yes，且保留单份 JSON 输出', () => {
     const f = fixture({ allowUnattended: false });
     const cli = new URL('../../dev-bin/gwm-src.mjs', import.meta.url);

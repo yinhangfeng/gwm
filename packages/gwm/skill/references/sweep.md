@@ -39,6 +39,7 @@ owner-resolved `cloneDir`、以及仓库 primary 的父目录推导候选，每�
 
 ```bash
 gwm sweep schedule --at 03:30
+gwm sweep schedule --at 03:30 --every 2           # 每 2 天运行一次
 gwm sweep schedule --dry-run                        # 只看将写入的 unit / 条目
 gwm sweep schedule --backend crontab                # 强制用 crontab
 gwm sweep schedule --config /path/to/sweep.json      # 固定机器配置路径
@@ -46,7 +47,7 @@ gwm sweep schedule --no-verify                      # 跳过安装后自检
 gwm sweep unschedule                                # 注销所有后端的 sweep 定时任务
 ```
 
-`--at` 默认本地时间 `03:30`；`--json` 输出稳定 envelope。`unschedule` 同时清理本工具在
+`--at` 默认本地时间 `03:30`；`--every <days>` 默认 `1`（每日），设为 `N` 时每 N 天运行一次；`--json` 输出稳定 envelope。`unschedule` 同时清理本工具在
 systemd、launchd、crontab 的注册，保留其它任务，支持 `--dry-run` / `--json`。
 调度命令只管理任务，保持 `worktrees.enabled` 原值；整棵 worktree 回收仍须单独显式配置。
 

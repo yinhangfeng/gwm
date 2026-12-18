@@ -15,6 +15,7 @@ import { GwmError } from './errors.js';
 import {
   assertSchedulerSafe,
   parseCronTime,
+  parseEveryDays,
   resolveGwmBinary,
   sweepCronPath,
 } from './sweep-cron.js';
@@ -71,12 +72,15 @@ export interface SweepSystemdUnits {
  */
 export function buildSweepSystemdUnits(options: {
   at: string;
+  /** 每 N 天执行一次；默认 1（每日）。 */
+  every?: number;
   home: string;
   stateRoot: string;
   configPath: string;
   /** 额外传给 `clean` 的参数，例如 tier 选择。 */
   extraArgs?: readonly string[];
 }): SweepSystemdUnits {
+  const every = parseEveryDays(options.every ?? 1);
   const { at } = parseCronTime(options.at);
   // 换行能伪造 systemd 指令；引号挡不住，必须在生成前拒绝。
   for (const [field, value] of [
@@ -119,12 +123,14 @@ export function buildSweepSystemdUnits(options: {
     '',
   ].join('\n');
 
+  const dayField = every === 1 ? '*' : `01/${every}`;
+  const cadence = every === 1 ? 'daily' : `every ${every} days`;
   const timer = [
     '[Unit]',
-    `Description=gwm sweep: reclaim idle build artifacts daily at ${at}`,
+    `Description=gwm sweep: reclaim idle build artifacts ${cadence} at ${at}`,
     '',
     '[Timer]',
-    `OnCalendar=*-*-* ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`,
+    `OnCalendar=*-*-${dayField} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`,
     // 错过运行（关机/休眠）时在下次启动后补跑一次；systemd 记录上次触发时间，
     // 不会因为多次重启重复执行。
     'Persistent=true',
@@ -236,6 +242,7 @@ export interface SweepSystemdInstallResult {
  */
 export function installSweepSystemdTimer(options: {
   at: string;
+  every?: number;
   home: string;
   stateRoot: string;
   configPath: string;

@@ -67,7 +67,16 @@ export function writeCrontab(content: string): void {
 }
 
 /** 校验 `HH:MM` 并转换成 cron 的 `M H * * *`。 */
-export function parseCronTime(value: string): { at: string; schedule: string } {
+export function parseEveryDays(value: unknown): number {
+  const every = typeof value === 'number' ? value : Number(value);
+  if (!Number.isInteger(every) || every < 1 || every > 31)
+    throw new GwmError('INVALID_ARGUMENT', `--every 需为 1-31 的整数天数，收到：${String(value)}`, {
+      every: value,
+    });
+  return every;
+}
+
+export function parseCronTime(value: string, every = 1): { at: string; schedule: string } {
   const match = /^([0-2][0-9]):([0-5][0-9])$/.exec(value);
   if (!match)
     throw new GwmError('INVALID_ARGUMENT', `--at 需为 HH:MM，收到：${value}`, { at: value });
@@ -75,7 +84,9 @@ export function parseCronTime(value: string): { at: string; schedule: string } {
   const minute = Number(match[2]);
   if (hour > 23)
     throw new GwmError('INVALID_ARGUMENT', `--at 小时超出范围：${value}`, { at: value });
-  return { at: value, schedule: `${minute} ${hour} * * *` };
+  const days = parseEveryDays(every);
+  const dayField = days === 1 ? '*' : `*/${days}`;
+  return { at: value, schedule: `${minute} ${hour} ${dayField} * *` };
 }
 
 /** 从当前 shell 推导 cron 需要的最小 PATH。 */
@@ -151,6 +162,8 @@ export function assertSchedulerSafe(value: string, field: string): void {
 
 export function buildSweepCronEntry(options: {
   at: string;
+  /** 每 N 天执行一次；默认 1（每日）。 */
+  every?: number;
   home: string;
   stateRoot: string;
   /** 显式配置文件路径：cron 的 cwd 与 HOME 都可能与交互式 shell 不同。 */
@@ -158,14 +171,17 @@ export function buildSweepCronEntry(options: {
   /** 固化进条目的额外参数（tier / idle-for），不依赖运行时的配置文件默认值。 */
   extraArgs?: readonly string[];
 }): SweepCronEntry {
-  const { schedule } = parseCronTime(options.at);
+  const every = parseEveryDays(options.every ?? 1);
+  const { schedule } = parseCronTime(options.at, every);
   assertSchedulerSafe(options.home, 'home');
   assertSchedulerSafe(options.stateRoot, 'stateRoot');
   assertSchedulerSafe(options.configPath, 'configPath');
   const gwm = resolveGwmBinary();
   const path = sweepCronPath(gwm.binDir);
   const log = join(options.stateRoot, 'cron.log');
-  const marker = `${SWEEP_CRON_MARKER_PREFIX} reclaim idle build artifacts daily at ${options.at}`;
+  const marker = `${SWEEP_CRON_MARKER_PREFIX} reclaim idle build artifacts ${
+    every === 1 ? 'daily' : `every ${every} days`
+  } at ${options.at}`;
   const invocation = gwm.command.map(quoteCron).join(' ');
   const extra = (options.extraArgs ?? []).map(quoteCron).join(' ');
   // 完全自描述：显式 HOME/PATH/LANG 与 --config，不依赖 cron 继承的任何环境变量。
