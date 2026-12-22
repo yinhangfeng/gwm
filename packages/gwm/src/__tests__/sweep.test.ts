@@ -13,7 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { GwmError } from '../errors.js';
@@ -2274,7 +2274,7 @@ describe('sweep security regressions', () => {
   it('rejects the real home directory even when HOME is rewritten', async () => {
     const { validateSweepRoot } = await import('../sweep-config.js');
     const { homedir } = await import('node:os');
-    const realHome = homedir();
+    const realHome = userInfo().homedir;
     const previous = process.env.HOME;
     try {
       // 把 HOME 指到一个无关目录：真实家目录仍然必须被拒绝。

@@ -22,12 +22,13 @@ import {
   writeSync,
 } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { GwmError } from './errors.js';
 import { ensurePrivateStateDirectory, isStateObject } from './state-dir.js';
 import { withOperationLock } from './operation-lock.js';
 
 export const SWEEP_LOG_LIMIT_BYTES = 1024 * 1024;
+export const SWEEP_STATE_ROOT_ENV = 'SWEEP_STATE_ROOT';
 export const SWEEP_LOG_KEEP = 5;
 export const SWEEP_STATE_VERSION = 1;
 
@@ -96,6 +97,15 @@ export function sweepHome(): string {
 }
 
 export function defaultSweepStateRoot(): string {
+  const override = process.env[SWEEP_STATE_ROOT_ENV];
+  if (override) {
+    if (!isAbsolute(override))
+      throw new GwmError('CONFIG_INVALID', 'SWEEP_STATE_ROOT 必须是绝对路径', {
+        env: SWEEP_STATE_ROOT_ENV,
+        value: override,
+      });
+    return override;
+  }
   const hash = createHash('sha256').update(hostname()).digest('hex').slice(0, 16);
   return join(sweepHome(), `.gwm-sweep-${hash}`);
 }
