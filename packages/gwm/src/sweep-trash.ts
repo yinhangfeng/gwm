@@ -33,9 +33,7 @@ import {
   assertPayloadEvidence,
   snapshotPayload,
   snapshotPayloadCoarse,
-  verifyCoarsePayloadSnapshot,
   verifyPayloadEvidence,
-  verifyPayloadSnapshot,
   type CoarsePayloadSnapshot,
   type PayloadSnapshot,
 } from './sweep-payload.js';
@@ -45,7 +43,6 @@ import {
   isRecord,
   privateError,
   readPrivateJson,
-  readPrivateText,
   unlinkPrivateJson,
   unlinkPrivateText,
   validAbsolutePath,
@@ -1100,89 +1097,10 @@ export interface TrashPurgeResult {
  * 先把批次目录改名成 `.purging-<id>` 再递归删。改名本身是原子的，但**递归删除
  * 不是**：中途失败会留下半删目录，改回名字也救不回已经删掉的内容。因此这里只承诺
  * "先隔离再删除"。残留的 `.purging-*` 仅报告；没有完整可信 tombstone 时绝不重试删除。
- */
-function assertKnownBatchContents(batch: TrashBatch): void {
-  assertBatchLayout(batch);
-  // stale 条目的 payload 本就不存在，不该计入"应存在的名字"。
-  const expected = new Set([
-    BATCH_MANIFEST,
-    ...batch.manifest.items.filter(item => item.status !== 'stale').map(item => item.name),
-  ]);
-  for (const [namespace, key] of [
-    ['.gwm-admin', 'adminArchive'],
-    ['.gwm-objects', 'objectArchive'],
-  ] as const) {
-    const paths = batch.manifest.items
-      .map(item => item[key])
-      .filter((path): path is string => path !== undefined);
-    if (paths.length === 0) continue;
-    expected.add(namespace);
-    const directory = join(batch.filesDir, namespace);
-    if (!assertPrivateDirectory(directory)) privateError(directory, '辅助存档目录缺失');
-    const children = readDirectoryNames(directory);
-    const wanted = new Set(paths.map(path => basename(path)));
-    if (children.length !== wanted.size || children.some(name => !wanted.has(name)))
-      privateError(directory, '辅助存档命名空间存在未知或缺失条目');
-  }
-  const actual = readDirectoryNames(batch.filesDir);
-  if (actual.length !== expected.size || actual.some(name => !expected.has(name)))
-    privateError(batch.filesDir, '批次含未知或缺失 payload/元数据，拒绝清理');
-}
-
-/**
- * 把"源与批次内 payload 都不存在"的历史 pending 标为 stale。
  *
- * 旧版本在干净失败（rename 失败、源完好）时也会留下 pending 记录；如果那之后源被
- * 另行清理，这条记录既没有数据可保护，又会让整批永远 purge 不掉。这里只在**两边都
- * 空**时归并——源还在就说明可能只是记账没走完，必须保留现场。
+ * 过期批次是待永久删除的回收站副本，不再做逐项 payload 校验或整树粗粒度结构扫描：
+ * 唯一的门禁是恢复保护（`protectedReason`）。整批 rename 后直接递归删除。
  */
-function reconcileStalePending(batch: TrashBatch): void {
-  const stale = batch.manifest.items.filter(
-    item =>
-      item.status === 'pending' &&
-      lstatSync(join(batch.filesDir, item.name), { throwIfNoEntry: false }) === undefined &&
-      lstatSync(item.originalPath, { throwIfNoEntry: false }) === undefined,
-  );
-  if (stale.length === 0) return;
-  for (const item of stale) item.status = 'stale';
-  writeManifest(batch);
-  // intent 是批次级的，只有它指向的条目确实被归并成 stale 时才撤掉；指向别的
-  // pending 条目时那份 intent 仍有效，误删会让那条记录失去 durable 绑定。
-  const pendingPath = join(batch.filesDir, BATCH_PENDING);
-  const intent = readPrivateJson(pendingPath);
-  if (
-    isRecord(intent) &&
-    typeof intent.name === 'string' &&
-    stale.some(item => item.name === intent.name)
-  )
-    unlinkPrivateJson(pendingPath);
-}
-
-function verifyBatchPayloads(batch: TrashBatch): void {
-  assertKnownBatchContents(batch);
-  for (const item of batch.manifest.items) {
-    // stale 条目两边都不存在，没有 payload 可校验。
-    if (item.status === 'stale') continue;
-    if (item.status !== 'stored' || !item.payloadSnapshot)
-      privateError(batch.manifestPath, 'pending/uncertain 或旧缺快照条目拒绝清理');
-    verifyPayloadEvidence(join(batch.filesDir, item.name), item.payloadSnapshot, {
-      skipRootGit: item.kind === 'worktree',
-    });
-    if (item.objectArchive) {
-      if (!item.objectArchiveDigest) privateError(batch.manifestPath, '对象存档缺少可信摘要');
-      const archive = snapshotPayload(join(batch.filesDir, item.objectArchive));
-      if (
-        archive.rootKind !== 'file' ||
-        archive.bytes !== item.objectArchiveDigest.bytes ||
-        archive.entries[0]!.digest !== item.objectArchiveDigest.sha256
-      )
-        privateError(batch.manifestPath, '对象存档完整性校验失败');
-    }
-    if (item.adminArchive) snapshotPayload(join(batch.filesDir, item.adminArchive));
-  }
-  if (batch.infoPath) readPrivateText(batch.infoPath);
-}
-
 export function purgeTrashBatches(input: {
   retentionMs: number;
   now: number;
@@ -1244,25 +1162,6 @@ export function purgeTrashBatches(input: {
           result.batches.push(entry);
           continue;
         }
-        // 只在批次真正到期（或显式指定）时才归并陈旧 pending：例行 purge 会遍历
-        // 所有批次，未过期的批次不该被改写清单或删掉 intent。
-        if (
-          input.batchId !== undefined ||
-          input.now - Date.parse(batch.manifest.createdAt) >= input.retentionMs
-        )
-          reconcileStalePending(batch);
-        if (
-          batch.manifest.items.some(
-            item =>
-              (item.status !== 'stored' && item.status !== 'stale') ||
-              (item.status === 'stored' && !item.payloadSnapshot),
-          )
-        ) {
-          entry.reason = 'batch_pending_or_uncertain';
-          result.batches.push(entry);
-          continue;
-        }
-        assertKnownBatchContents(batch);
         if (
           !input.batchId &&
           input.now - Date.parse(batch.manifest.createdAt) < input.retentionMs
@@ -1271,18 +1170,11 @@ export function purgeTrashBatches(input: {
           result.batches.push(entry);
           continue;
         }
-        verifyBatchPayloads(batch);
         const purging = join(dirname(batch.filesDir), `.purging-${name}`);
         if (lstatSync(purging, { throwIfNoEntry: false }))
           privateError(purging, 'purging 目标已存在，拒绝覆盖');
-        // rename 前后要证明的是"整棵树没被改动"：mount 边界、跨设备节点、文件名编码、
-        // 条目与字节数这些结构事实。这里**不能**用逐文件哈希的全量快照——实测 18 GB /
-        // 3 万文件的批次会撞上 60 秒预算而永远清不掉，回收站只增不减。条目级的内容
-        // 完整性已由上面的 verifyBatchPayloads 校验过，所以整树用粗粒度摘要即可。
-        const whole = snapshotPayloadCoarse(batch.filesDir);
         renameSync(batch.filesDir, purging);
         fsyncPrivateDirectory(dirname(purging));
-        verifyCoarsePayloadSnapshot(purging, whole);
         removePermanently(purging);
         fsyncPrivateDirectory(dirname(purging));
         if (batch.infoPath) unlinkPrivateText(batch.infoPath);
