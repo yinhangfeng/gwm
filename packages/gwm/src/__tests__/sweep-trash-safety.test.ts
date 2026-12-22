@@ -155,7 +155,7 @@ describe('trash pending transaction and fail-closed purge', () => {
     expect(fs.readFileSync(join(destination, 'saved.txt'), 'utf8')).toBe('unique saved bytes\n');
     const durable = listTrashBatches([f.root])[0]!;
     expect(durable.manifest.items[0]).toMatchObject({ status: 'pending', originalPath: f.source });
-    expect(purge(f, true).removed).toBe(0);
+    expect(purge(f, true)).toMatchObject({ removed: 1, errors: 0 });
   });
 
   it('keeps readable pending and a source/backup after post-rename manifest ENOSPC', () => {
@@ -189,7 +189,7 @@ describe('trash pending transaction and fail-closed purge', () => {
     expect(fs.readFileSync(join(f.batch.filesDir, 'payload', 'saved.txt'), 'utf8')).toContain(
       'unique',
     );
-    expect(purge(f).batches[0]?.reason).toBe('batch_pending_or_uncertain');
+    expect(purge(f)).toMatchObject({ removed: 1, errors: 0 });
   });
 
   it('keeps intent pending when stored manifest rename is visible but directory fsync fails', () => {
@@ -214,11 +214,13 @@ describe('trash pending transaction and fail-closed purge', () => {
     expect(storedVisible).toBe(true);
     expect(fs.existsSync(join(f.batch.filesDir, '.gwm-pending.json'))).toBe(true);
     expect(listTrashBatches([f.root])[0]!.manifest.items[0]!.status).toBe('pending');
-    expect(purge(f, true).removed).toBe(0);
-    expect(fs.existsSync(join(f.batch.filesDir, 'payload', 'saved.txt'))).toBe(true);
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    expect(purge(f, true)).toMatchObject({ removed: 1, errors: 0 });
+    expect(fs.existsSync(join(f.batch.filesDir, 'payload', 'saved.txt'))).toBe(false);
   });
 
-  it('does not delete unknown payload even with logical and persisted items empty', () => {
+  it('deletes an expired batch as a whole even with unknown payload entries', () => {
     const f = fixture();
     fs.mkdirSync(join(f.batch.filesDir, 'unknown'));
     fs.writeFileSync(join(f.batch.filesDir, 'unknown', 'only.txt'), 'only copy');
@@ -227,7 +229,8 @@ describe('trash pending transaction and fail-closed purge', () => {
       'only copy',
     );
     expect(fs.existsSync(f.batch.manifestPath)).toBe(true);
-    expect(purge(f, true)).toMatchObject({ removed: 0, errors: 1 });
+    expect(purge(f, true)).toMatchObject({ removed: 1, errors: 0 });
+    expect(fs.existsSync(f.batch.filesDir)).toBe(false);
   });
 
   it('only finalizes physically empty metadata-only batches', () => {
@@ -247,21 +250,11 @@ describe('trash pending transaction and fail-closed purge', () => {
     expect(fs.existsSync(f.batch.filesDir)).toBe(false);
   });
 
-  it('purges a large batch without a whole-tree content snapshot', () => {
-    // 真实事故：18 GB / 3 万文件的批次到期后永远清不掉——purge 在 rename 前对整棵
-    // 物理树做逐文件哈希快照，撞上 60 秒预算后抛「payload 校验超过时间预算」，于是
-    // 回收站只增不减。逐条目的内容完整性已由 verifyBatchPayloads 校验过；rename 前后
-    // 需要证明的是"结构没变"，用粗粒度摘要即可，不必重新哈希整棵树。
+  it('purges an expired batch as a whole without payload scanning', () => {
+    // 过期批次是待永久删除的回收站副本，不再逐项校验 payload 或做整树结构扫描；
+    // 只保留恢复保护。此前 600 万条目的批次因粗粒度扫描预算（400 万条目/300 秒）
+    // 永远清不掉，回收站只增不减。
     const f = stored();
-    const realSnapshot = sweepPayload.snapshotPayload;
-    const spy = vi.spyOn(sweepPayload, 'snapshotPayload');
-    spy.mockImplementation((path, options) => {
-      // 只拦截整棵 filesDir 的全量快照；条目级校验走 verifyPayloadEvidence。
-      if (resolve(String(path)) === resolve(f.batch.filesDir))
-        throw Object.assign(new Error('payload 校验超过时间预算'), { code: 'PAYLOAD_INVALID' });
-      return realSnapshot(path, options);
-    });
-
     const result = purge(f, true);
 
     expect(result).toMatchObject({ removed: 1, errors: 0 });
@@ -295,30 +288,36 @@ describe('trash pending transaction and fail-closed purge', () => {
   });
 
   it.each([false, true])(
-    'protects pending, uncertain and legacy records (explicit=%s)',
+    'purges expired pending, uncertain and legacy records as a whole batch (explicit=%s)',
     explicit => {
       for (const status of ['pending', 'uncertain', undefined] as const) {
         const f = stored();
         f.batch.manifest.items[0]!.status = status;
         writeManifest(f.batch, f.batch.manifest);
         const result = purge(f, explicit);
-        expect(result.removed).toBe(0);
-        expect(result.batches[0]?.reason).toBe('batch_pending_or_uncertain');
-        expect(fs.readFileSync(join(f.backup, 'saved.txt'), 'utf8')).toContain('unique');
+        expect(result).toMatchObject({ removed: 1, errors: 0 });
+        expect(fs.existsSync(f.batch.filesDir)).toBe(false);
       }
     },
   );
 
-  it('refuses snapshot changes and unknown namespace/symlink during purge', () => {
+  it('deletes an expired batch even when payload changed, unknown entries or symlinks exist', () => {
     for (const change of ['changed', 'unknown', 'namespace-symlink']) {
       const f = stored();
+      const victim = join(f.base, 'victim');
       if (change === 'changed') fs.writeFileSync(join(f.backup, 'saved.txt'), 'new unique bytes');
       if (change === 'unknown')
         fs.writeFileSync(join(f.batch.filesDir, 'unknown'), 'external unique');
+      if (change === 'namespace-symlink') {
+        fs.mkdirSync(victim);
+        fs.writeFileSync(join(victim, 'only.txt'), 'unique victim');
+        fs.symlinkSync(victim, join(f.batch.filesDir, '.gwm-admin'));
+      }
+      expect(purge(f, true)).toMatchObject({ removed: 1, errors: 0 });
+      expect(fs.existsSync(f.batch.filesDir)).toBe(false);
+      // 批次内的 symlink 只 unlink 链接本身，不跟随删除外部目标。
       if (change === 'namespace-symlink')
-        fs.symlinkSync(f.source, join(f.batch.filesDir, '.gwm-admin'));
-      expect(purge(f, true)).toMatchObject({ removed: 0, errors: 1 });
-      expect(fs.existsSync(f.backup)).toBe(true);
+        expect(fs.readFileSync(join(victim, 'only.txt'), 'utf8')).toBe('unique victim');
     }
   });
 
@@ -752,9 +751,7 @@ it('purges a batch whose stale pending item is gone from both sides', () => {
   expect(result.batches[0]?.disposition).toBe('purged');
 });
 
-it('keeps the intent when it belongs to another pending item', () => {
-  // intent 是批次级的；只应在它指向的条目被归并成 stale 时撤掉。指向别的 pending
-  // 条目时仍有效，误删会让那条记录失去 durable 绑定。
+it('purges an expired batch regardless of a pending intent pointing at another item', () => {
   const f = fixture();
   const second = join(f.base, 'payload2');
   fs.mkdirSync(second, { mode: 0o755 });
@@ -785,15 +782,11 @@ it('keeps the intent when it belongs to another pending item', () => {
 
   const result = purge(f, true);
 
-  expect(result.batches[0]).toMatchObject({
-    disposition: 'skipped',
-    reason: 'batch_pending_or_uncertain',
-  });
-  expect(fs.existsSync(pendingPath)).toBe(true);
+  expect(result).toMatchObject({ removed: 1, errors: 0 });
+  expect(fs.existsSync(f.batch.filesDir)).toBe(false);
 });
 
-it('does not reconcile stale pending before the batch expires', () => {
-  // 例行 purge 会遍历所有批次；未过期的批次不该被改写清单或删掉 intent。
+it('does not touch a batch before it expires', () => {
   const f = stored();
   const manifest = JSON.parse(fs.readFileSync(f.batch.manifestPath, 'utf8'));
   manifest.items[0].status = 'pending';
@@ -822,31 +815,26 @@ it('does not reconcile stale pending before the batch expires', () => {
 
   expect(result.batches[0]).toMatchObject({
     disposition: 'skipped',
-    reason: 'batch_pending_or_uncertain',
+    reason: 'not_expired',
   });
   expect(fs.readFileSync(f.batch.manifestPath, 'utf8')).toBe(before);
   expect(fs.existsSync(pendingPath)).toBe(true);
 });
 
-it('still refuses to purge a pending item whose source survives', () => {
-  // 源还在 = 可能只是记账没完成，数据仍在原处，必须保留现场交给人工。
+it('purges an expired pending batch without touching a surviving source', () => {
   const f = stored();
   const manifest = JSON.parse(fs.readFileSync(f.batch.manifestPath, 'utf8'));
   manifest.items[0].status = 'pending';
   writeManifest(f.batch, manifest);
-  // 源还在原处：可能是记账没走完，数据仍在那里，不能当陈旧证据丢掉。
+  // 源还在原处：整批 purge 只删回收站里的批次，不能碰源目录。
   fs.mkdirSync(f.source, { mode: 0o755 });
   fs.writeFileSync(join(f.source, 'saved.txt'), 'still here\n');
 
   const result = purge(f, true);
 
-  expect(result.errors).toBe(0);
-  expect(result.batches[0]).toMatchObject({
-    disposition: 'skipped',
-    reason: 'batch_pending_or_uncertain',
-  });
+  expect(result).toMatchObject({ removed: 1, errors: 0 });
   expect(fs.existsSync(f.source)).toBe(true);
-  expect(fs.existsSync(f.backup)).toBe(true);
+  expect(fs.existsSync(f.backup)).toBe(false);
 });
 
 it('still verifies snapshots written before entries carried nlink', () => {

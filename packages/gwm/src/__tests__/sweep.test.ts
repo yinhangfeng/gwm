@@ -3171,12 +3171,14 @@ describe('sweep delete', () => {
     const candidates = sweepScan({ config }).projects.flatMap(p =>
       p.artifacts.filter(a => a.status === 'REMOVABLE'),
     );
-    const outcome = sweepDelete({
-      config,
-      candidates,
-      projectOf: () => undefined,
-      state: fakeState() as never,
-    });
+    const outcome = withXdg(dir, () =>
+      sweepDelete({
+        config,
+        candidates,
+        projectOf: () => undefined,
+        state: fakeState() as never,
+      }),
+    );
     expect(outcome.removed).toBe(0);
     expect(outcome.results[0]?.reason).toBe('project_unresolved');
   });

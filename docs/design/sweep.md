@@ -481,9 +481,9 @@ macOS 走 `~/.Trash`，但本设计的首要目标是 Linux 开发机；macOS �
 - 完整快照的 `version` 随 digest 输入前进：当前写 2（覆盖 `nlink`）。校验按快照自身的
   version 选投影——version 1 同时接受「不含 `nlink`」（≤0.3.1）与「含 `nlink`」（0.3.2–0.3.8
   忘了推进 version 的那一代）两个摘要，否则必有一代历史清单校验不过。
-- 陈旧 `pending` 归并只在批次到期（或显式指定批次）时进行：源与批次内 payload 都不存在
-  的 pending 条目标为 `stale`（保留审计记录），若批次级 intent 指向的正是被归并条目则一并
-  撤掉；源仍存在则维持 `batch_pending_or_uncertain` 拒绝清理。
+- 过期回收站批次按**整批目录**删除：只检查恢复保护（未完成恢复的批次不删），不再逐项
+  校验 payload 或做整树粗粒度结构扫描；`pending`/`uncertain` 记录、未知条目或批次内内容变化
+  都不阻塞整批清理。rename 到 `.purging-<id>` 后直接递归删除。
 - `sizeBytes` 是 `du` 语义的已分配字节；`sharedBytes` 是其中 `nlink > 1` 的部分，删除候选
   不会释放（store 等树外链接仍持有 inode）。报告必须同时给出两者，否则「已回收 N GB」
   与 `df` 不符。空间真正回来要 purge 回收站 + `pnpm store prune`。
