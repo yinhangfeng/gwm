@@ -342,6 +342,8 @@ coverage  .coverage  coverage.xml  coverage.out  *.coverprofile  htmlcov  .nyc_o
 
 ### 7.1 状态目录
 
+默认 `~/.gwm-sweep-<host hash>/`；可用 `SWEEP_STATE_ROOT` 指定绝对路径覆盖。
+
 ```
 <realpath($HOME)>/.gwm-sweep-<sha256(hostname)[:16]>/
 ├── state.json        # 运行记录：上次开始/完成/失败时间、冷却、计数

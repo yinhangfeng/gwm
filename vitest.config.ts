@@ -9,6 +9,7 @@ export default defineConfig({
           name: 'packages',
           root: '.',
           include: ['packages/**/*.{test,spec}.{ts,tsx}'],
+          setupFiles: ['./vitest.setup.ts'],
           // Several suites drive real Git repositories (clone/push/fetch, hundreds of
           // deletions). CI runners are much slower than a dev box, so the 5s default is
           // not a meaningful bound; each test keeps its own logical assertions.
@@ -22,6 +23,7 @@ export default defineConfig({
           name: 'tools',
           root: '.',
           include: ['test/**/*.{test,spec}.{ts,tsx}'],
+          setupFiles: ['./vitest.setup.ts'],
         },
       },
     ],

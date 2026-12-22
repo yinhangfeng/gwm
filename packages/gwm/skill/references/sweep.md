@@ -274,7 +274,7 @@ gwm sweep trash unprotect latest --yes          # 放弃一次中断的恢复，
 
 ## 状态与日志
 
-`~/.gwm-sweep-<host hash>/`：
+`~/.gwm-sweep-<host hash>/`（`SWEEP_STATE_ROOT` 可覆盖）：
 
 - `state.json`：上次运行结果（含 `removedWorktrees`）、失败计数、冷却截止时间。
   **只用于审计与冷却，从不参与删除资格判定。**

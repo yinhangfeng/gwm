@@ -149,7 +149,8 @@ systemd 会话环境；产物选择与 `--idle-for` 也固化进 `ExecStart`，�
 参数后需重跑 `schedule`。安装后立即用同一份环境跑一次只读
 `sweep scan --json` 自检，失败则回滚到安装前的状态。
 
-配置在 `~/.gwm-sweep.json`（`SWEEP_CONFIG` 可覆盖），**不复用** `.gwm-config.json`：
+配置在 `~/.gwm-sweep.json`（`SWEEP_CONFIG` 可覆盖），状态目录在
+`~/.gwm-sweep-<host hash>/`（`SWEEP_STATE_ROOT` 可覆盖），**不复用** `.gwm-config.json`：
 后者的发现链按 cwd 向上查找，cron 的 cwd 与交互式 shell 不同会让机器级任务换一份配置。
 
 ```json
