@@ -67,9 +67,11 @@ gwm doctor <repo-ref> --worktree <branch> --json
 
 ```bash
 gwm worktree remove <repo-ref> --worktree <branch> --json
+gwm worktree remove <repo-ref> --slot <name> --json
+gwm worktree remove <repo-ref> <dir> --json
 ```
 
-slot 用 `--slot <name>` 替代 `--worktree`。remove 不删除命名分支 ref，返回 `pruned:false`；stale 记录清理是独立 prune 流程。
+slot 用 `--slot <name>` 替代 `--worktree`。位置参数 `<dir>`（等价 `--path <dir>`）按路径删除，语义同 `git worktree remove <path>`：只校验身份元数据，不看 HEAD 停在哪个分支，所以 detached 或已切到别的分支都能删；`--worktree <branch>` 按名字删除，允许 detached，但目录挂在另一个真实分支上仍 `BRANCH_MISMATCH`。`--worktree HEAD` 直接 `INVALID_ARGUMENT`。remove 不删除命名分支 ref，返回 `pruned:false`；stale 记录与孤儿元数据清理是独立的 prune 流程。
 
 ## 按需主题与输出
 

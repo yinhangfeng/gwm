@@ -416,6 +416,36 @@ describe('Task 2 CLI options', () => {
     );
     expect(runCli(root, ['worktree', 'prune', url, '--force', '--json']).status).toBe(0);
   });
+
+  it('worktree remove 接受位置参数目录，语义同 git worktree remove <path>', () => {
+    const root = makeRoot('gwm-cli-remove-path-');
+    const { url } = createSourceRepo(root);
+    writeFileSync(
+      join(root, '.gwm-config.json'),
+      JSON.stringify({ root: true, cloneDir: 'managed' }),
+    );
+    const acquired = parseJson(
+      runCli(root, ['get', url, '--worktree', 'release', '--json']).stdout,
+    ).data!;
+    const dir = acquired.path as string;
+    // 目录已切到另一个真实分支：名字入口拒绝，位置参数按路径删
+    git(['checkout', '-b', 'other'], { cwd: dir });
+    const byName = runCli(root, ['worktree', 'remove', url, '--worktree', 'release', '--json']);
+    expect(byName.status).not.toBe(0);
+    expect(parseJson(byName.stdout).error?.code).toBe('BRANCH_MISMATCH');
+
+    const removed = runCli(root, ['worktree', 'remove', url, dir, '--json']);
+    expect(removed.status).toBe(0);
+    expect(parseJson(removed.stdout).data).toEqual(
+      expect.objectContaining({
+        removed: true,
+        checkoutKind: 'branch',
+        branch: 'release',
+        path: dir,
+      }),
+    );
+    expect(existsSync(dir)).toBe(false);
+  });
 });
 
 describe('Task 1 machine contracts', () => {

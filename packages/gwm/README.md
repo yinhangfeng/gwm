@@ -40,6 +40,10 @@ gwm skills get core
 
 worktree/slot 互斥。`--from <start-point>` 表示新建目标分支，branch 目标来自 --worktree，slot 目标来自 --branch；支持 Git ref/tag/commit/revision，缺失远端跟踪 start point 可针对性 fetch。使用 `-b` 不覆盖旧分支，目标已存在返回 `BRANCH_ALREADY_EXISTS`，来源缺失 `BRANCH_NOT_FOUND`。重入已有任务去掉 --from；get 创建 worktree 优先复用本地分支，包括未 push 分支，不要求远端同名 ref。占用返回 `BRANCH_ALREADY_CHECKED_OUT` 和 details.holder，而非降级 detached。
 
+branch worktree 的 HEAD 被 detach 后身份仍在：`worktree list` 仍按 branch 归类，`branch` 报 `HEAD` 并带 `detached:true`；`status`/`doctor` 仍报 `BRANCH_MISMATCH`（诊断不变）。删除时按分支名仍可定位这棵树，也可按目录路径删；`--worktree HEAD` 这类字面量不是有效选择器，直接返回 `INVALID_ARGUMENT`。
+
+`worktree remove` 的选择器和 Git 对齐：位置参数 `<dir>`（等价 `--path <dir>`）按目录寻址，语义同 `git worktree remove <path>`；`--worktree <branch>` / `--slot <name>` 按名字寻址。三者互斥。
+
 `resolve --package <name>` / `resolve --import <specifier>` 使用配置 packages（最长 package 边界前缀），返回 gitUrl、repoRoot、primary，**worktree=primary**。preferredBranch 与兼容字段 branch 只是偏好，不能推断 worktree 已存在或当前分支。grouped 的 repoRoot 是容器，primary 才是真正 Git 工作目录。
 
 ## 刷新与空仓库
@@ -78,8 +82,10 @@ primary 校验精确 Git 根及普通 Git dir/common dir 身份，拒绝 linked 
 
 - update --force 仅经授权才 reset --hard，可能丢弃 tracked 改动与本地提交。
 - switch --force 仅丢弃 tracked 改动，保留未跟踪/ignored 文件，不 clean；目标冲突预检后仍可失败。不带 --from 的 switch 优先本地分支（无需远端），缺失时只 fetch 精确 refs/heads，不接受同名 tag/陈旧引用；目标分支语法和冲突先校验再丢弃。
-- remove 使用 Git worktree remove，无递归删除失败兜底，保留命名分支 ref；成功 removed:true、**pruned:false**。force 删除 worktree 可能丢失其中未跟踪/ignored 文件，不能套用 switch 的保留保证。
+- remove 使用 Git worktree remove，无递归删除失败兜底，保留命名分支 ref；成功 removed:true、**pruned:false**。选择器有三个：位置参数 `<dir>` / `--path <dir>`、`--worktree <branch>`、`--slot <name>`，三者互斥。force 删除 worktree 可能丢失其中未跟踪/ignored 文件，不能套用 switch 的保留保证。
+- 两种寻址的校验强度不同：**按路径**只认身份元数据（目录已注册 + kind/name/gitDir/token 一致，否则 `PATH_COLLISION`），不比对 HEAD 停在哪个分支，与 `git worktree remove <path>` 一致；**按名字**比对原分支，允许 detached HEAD，但目录挂在另一个真实分支上仍报 `BRANCH_MISMATCH`（force 也不放行）。slot 不比对 symbolic-ref 的既有语义不变。
 - 无其他 ref 保护的 detached HEAD 默认 `DETACHED_HEAD_UNPROTECTED` 拒绝删除/prune，明确确认丢弃孤立提交才 --force。prune 先 --dry-run 看 candidates 的 path/head/branch/protected；预览 pruned:false，执行 pruned:true 表示运行过，不代表非空。force 不绕过 checkout 身份检查。
+- 孤儿身份元数据：绕开 gwm 用 `git worktree remove` 后，`.git/gwm/checkouts/<sha256(path)>.json` 失去对应注册，`git worktree list` 里查不到，prune 因此永远发现不了。现在 prune 每次扫元数据目录，`path` 不再是注册 worktree（或文件无法解析）即列为 `orphanIdentities`；dry-run 与默认执行都只报告（`purgedOrphans:false`），确认后 `prune --purge-orphans` 才删除，且与 `--dry-run` 互斥。doctor 发现孤儿时追加 `WORKTREE_UNREGISTERED` 建议（`requiresConfirmation:true`）。
 
 仓库变更锁覆盖预检/执行，规范目标与真实 Git common directory 标识；配置按文件持锁。锁根在 OS 账号真实 physical-home、hostname 隔离的私有目录，不随 HOME/TMPDIR 分裂。`RESOURCE_BUSY` 检查 details.lock/key，未知/失效锁由用户手动确认恢复，**不自动抢锁**。旧 temp 锁版本不互通，升级前结束旧进程；锁不保护原生 Git/编辑器。骤停可能留下锁/未完成身份记录，保留人工恢复。
 

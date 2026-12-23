@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -27,9 +28,49 @@ export function commonGitDirectory(checkout: string): string {
   );
 }
 
+function identityDirectory(primary: string): string {
+  return join(commonGitDirectory(primary), 'gwm', 'checkouts');
+}
+
 function identityFile(primary: string, path: string): string {
   const hash = createHash('sha256').update(canonicalPath(path)).digest('hex');
-  return join(commonGitDirectory(primary), 'gwm', 'checkouts', `${hash}.json`);
+  return join(identityDirectory(primary), `${hash}.json`);
+}
+
+/** 单条身份元数据；identity 缺失表示文件不可解析。 */
+export interface CheckoutIdentityEntry {
+  file: string;
+  identity?: CheckoutIdentity;
+}
+
+function parseIdentityFile(file: string): CheckoutIdentity | undefined {
+  try {
+    const value = JSON.parse(readFileSync(file, 'utf8')) as Partial<CheckoutIdentity>;
+    if (
+      typeof value.path !== 'string' ||
+      !['branch', 'slot'].includes(value.kind as string) ||
+      typeof value.name !== 'string' ||
+      typeof value.gitDir !== 'string' ||
+      typeof value.token !== 'string'
+    )
+      return undefined;
+    return value as CheckoutIdentity;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 扫描已登记的身份元数据，供孤儿回收判定：worktree 已被 Git 删除后条目仍会留在这里。 */
+export function scanCheckoutIdentities(primary: string): CheckoutIdentityEntry[] {
+  const directory = identityDirectory(primary);
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory)
+    .filter(name => name.endsWith('.json'))
+    .sort()
+    .map(name => ({
+      file: join(directory, name),
+      identity: parseIdentityFile(join(directory, name)),
+    }));
 }
 
 export function readCheckoutIdentity(primary: string, path: string): CheckoutIdentity | undefined {
@@ -83,13 +124,31 @@ export function forgetCheckoutIdentity(primary: string, path: string): void {
   if (existsSync(file)) unlinkSync(file);
 }
 
-/** Registration, actual branch, kind/name, and creation token must agree before mutation. */
+/**
+ * HEAD 与身份的比对策略。
+ * - `exact`（默认）：branch 型必须停在 `name` 分支上，用于按名字寻址的读写操作。
+ * - `allow-detached`：额外放行 detached HEAD（身份仍由元数据证明）。
+ * - `allow-any`：完全不比对 HEAD，只校验 gitDir/token/kind/name；用于按路径寻址的删除。
+ */
+export type CheckoutHeadPolicy = 'exact' | 'allow-detached' | 'allow-any';
+
+/** 身份校验开关。 */
+export interface AssertCheckoutIdentityOptions {
+  /** HEAD 比对策略，默认 exact。 */
+  head?: CheckoutHeadPolicy;
+}
+
+/**
+ * Registration, actual branch, kind/name, and creation token must agree before mutation.
+ * `head` 只放宽「HEAD 现在停在哪个分支」这一维；gitDir/token/kind/name 永远必须一致。
+ */
 export function assertCheckoutIdentity(
   primary: string,
   path: string,
   kind: CheckoutIdentity['kind'],
   name: string,
   encoding: WorktreeEncoding = 'legacy',
+  options: AssertCheckoutIdentityOptions = {},
 ): void {
   const identity = readCheckoutIdentity(primary, path);
   const actual = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], {
@@ -126,7 +185,10 @@ export function assertCheckoutIdentity(
       { path, kind, name },
     );
   }
-  if (kind === 'branch' && actual !== name) {
+  const policy = options.head ?? 'exact';
+  const headMatches =
+    actual === name || policy === 'allow-any' || (policy === 'allow-detached' && actual === '');
+  if (kind === 'branch' && !headMatches) {
     throw new GwmError('BRANCH_MISMATCH', 'checkout 真实分支与请求不一致', {
       path,
       branch: name,

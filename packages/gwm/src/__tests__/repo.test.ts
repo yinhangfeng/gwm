@@ -1659,3 +1659,181 @@ describe('remote branch pattern precision', () => {
     );
   });
 });
+
+describe('detached branch worktree 与孤儿身份元数据', () => {
+  it('detach 后的 branch worktree 按名字可删除，HEAD 不再是合法选择器', () => {
+    const root = makeRoot('gwm-detached-branch-');
+    const { url } = createSourceRepo(root);
+    writeConfig(root);
+    const primary = getRepo(url, undefined, root);
+    const branch = getRepo(url, 'feat/x', root, { from: 'main' });
+    git(['checkout', '--detach'], { cwd: branch.path });
+
+    // list 仍按 branch 归类，但明确标记 detached
+    expect(
+      listWorktrees(url, root).worktrees.find(item => item.path === branch.path),
+    ).toMatchObject({ checkoutKind: 'branch', detached: true });
+
+    // HEAD 不是选择器；按分支名仍能定位这棵树（身份由元数据证明）
+    expect(() => removeWorktree(url, 'HEAD', root)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
+    );
+    const removed = removeWorktree(url, 'feat/x', root);
+    expect(removed).toMatchObject({
+      checkoutKind: 'branch',
+      branch: 'feat/x',
+      path: branch.path,
+      removed: true,
+    });
+    expect(existsSync(branch.path)).toBe(false);
+    expect(readdirSync(join(commonGitDirectory(primary.path), 'gwm', 'checkouts'))).toEqual([]);
+    expect(git(['show-ref', '--verify', 'refs/heads/feat/x'], { cwd: primary.path }).status).toBe(
+      0,
+    );
+  });
+
+  it('按路径删除不比对 HEAD 停在哪个分支，按名字仍报 BRANCH_MISMATCH', () => {
+    const root = makeRoot('gwm-detached-branch-other-');
+    const { url } = createSourceRepo(root);
+    writeConfig(root);
+    const primary = getRepo(url, undefined, root);
+    const branch = getRepo(url, 'feat/x', root, { from: 'main' });
+    git(['checkout', '-b', 'feat/other'], { cwd: branch.path });
+
+    // 名字入口：目录挂在另一个真实分支上属于身份错位，force 也不放行
+    expect(() => removeWorktree(url, 'feat/x', root)).toThrowError(
+      expect.objectContaining({ code: 'BRANCH_MISMATCH' }),
+    );
+    expect(() => removeWorktree(url, 'feat/x', root, { force: true })).toThrowError(
+      expect.objectContaining({ code: 'BRANCH_MISMATCH' }),
+    );
+    expect(existsSync(join(branch.path, 'README.md'))).toBe(true);
+
+    // 路径入口：删除对象是目录本身，与 git worktree remove <path> 一致
+    const removed = removeWorktree(url, undefined, root, { path: branch.path });
+    expect(removed).toMatchObject({
+      checkoutKind: 'branch',
+      branch: 'feat/x',
+      path: branch.path,
+      removed: true,
+    });
+    expect(existsSync(branch.path)).toBe(false);
+    expect(
+      git(['show-ref', '--verify', '--quiet', 'refs/heads/feat/x'], {
+        cwd: primary.path,
+        allowFail: true,
+      }).status,
+    ).toBe(0);
+    expect(
+      git(['show-ref', '--verify', '--quiet', 'refs/heads/feat/other'], {
+        cwd: primary.path,
+        allowFail: true,
+      }).status,
+    ).toBe(0);
+  });
+
+  it('--path 拒绝未注册目录与无身份元数据的 checkout', () => {
+    const root = makeRoot('gwm-remove-by-path-reject-');
+    const { url } = createSourceRepo(root);
+    const cloneDir = writeConfig(root);
+    const primary = getRepo(url, undefined, root);
+
+    const stray = join(cloneDir, 'stray');
+    mkdirSync(stray);
+    expect(() => removeWorktree(url, undefined, root, { path: stray })).toThrowError(
+      expect.objectContaining({ code: 'PATH_COLLISION' }),
+    );
+    expect(existsSync(stray)).toBe(true);
+
+    const legacy = `${primary.path}@feat__legacy`;
+    git(['worktree', 'add', '-b', 'feat/legacy', legacy, 'main'], { cwd: primary.path });
+    expect(() => removeWorktree(url, undefined, root, { path: legacy })).toThrowError(
+      expect.objectContaining({ code: 'PATH_COLLISION' }),
+    );
+    expect(existsSync(join(legacy, 'README.md'))).toBe(true);
+  });
+
+  it('detached branch worktree 的游离提交不受 ref 保护时仍需 --force', () => {
+    const root = makeRoot('gwm-detached-branch-unprotected-');
+    const { url } = createSourceRepo(root);
+    writeConfig(root);
+    getRepo(url, undefined, root);
+    const branch = getRepo(url, 'feat/x', root, { from: 'main' });
+    git(['checkout', '--detach'], { cwd: branch.path });
+    git(
+      [
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'detached',
+      ],
+      { cwd: branch.path },
+    );
+
+    expect(() => removeWorktree(url, 'feat/x', root)).toThrowError(
+      expect.objectContaining({ code: 'DETACHED_HEAD_UNPROTECTED' }),
+    );
+    expect(existsSync(join(branch.path, 'README.md'))).toBe(true);
+    expect(removeWorktree(url, 'feat/x', root, { force: true }).removed).toBe(true);
+    expect(existsSync(branch.path)).toBe(false);
+  });
+
+  it('prune 识别孤儿身份元数据：默认只报告，--purge-orphans 才删除', () => {
+    const root = makeRoot('gwm-orphan-identity-');
+    const { url } = createSourceRepo(root);
+    writeConfig(root);
+    const primary = getRepo(url, undefined, root);
+    const branch = getRepo(url, 'feat/x', root, { from: 'main' });
+    const metadataDir = join(commonGitDirectory(primary.path), 'gwm', 'checkouts');
+    expect(readdirSync(metadataDir)).toHaveLength(1);
+
+    // 绕开 gwm 删除，模拟用户手工 git worktree remove --force 后的残留
+    git(['worktree', 'remove', '--force', branch.path], { cwd: primary.path });
+    const orphan = expect.objectContaining({ path: branch.path, kind: 'branch', name: 'feat/x' });
+
+    const preview = pruneWorktrees(url, root, { dryRun: true });
+    expect(preview.orphanIdentities).toEqual([orphan]);
+    expect(preview.purgedOrphans).toBe(false);
+    expect(readdirSync(metadataDir)).toHaveLength(1);
+
+    const reported = pruneWorktrees(url, root);
+    expect(reported.orphanIdentities).toEqual([orphan]);
+    expect(reported.purgedOrphans).toBe(false);
+    expect(readdirSync(metadataDir)).toHaveLength(1);
+
+    expect(() => pruneWorktrees(url, root, { dryRun: true, purgeOrphans: true })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
+    );
+
+    const purged = pruneWorktrees(url, root, { purgeOrphans: true });
+    expect(purged.purgedOrphans).toBe(true);
+    expect(readdirSync(metadataDir)).toEqual([]);
+    expect(pruneWorktrees(url, root, { dryRun: true }).orphanIdentities).toEqual([]);
+  });
+
+  it('slot 既有语义不变：切分支仍可删除，在册元数据不被孤儿清理误删', () => {
+    const root = makeRoot('gwm-slot-regression-');
+    const { url } = createSourceRepo(root);
+    writeConfig(root);
+    const primary = getRepo(url, undefined, root);
+    const slot = getRepo(url, 'feat/x', root, { slot: 'task', from: 'main' });
+    const switched = git(['checkout', '-b', 'feat/slot-other'], { cwd: slot.path });
+    expect(switched.status).toBe(0);
+    // slot 不比对 symbolic-ref，切到别的分支仍是合法 slot
+    expect(
+      getRepoStatus(url, undefined, root, { slot: 'task' }).issues.map(i => i.code),
+    ).not.toContain('BRANCH_MISMATCH');
+    const metadataDir = join(commonGitDirectory(primary.path), 'gwm', 'checkouts');
+    expect(pruneWorktrees(url, root, { purgeOrphans: true }).orphanIdentities).toEqual([]);
+    expect(readdirSync(metadataDir)).toHaveLength(1);
+
+    const removed = removeWorktree(url, undefined, root, { path: slot.path });
+    expect(removed).toMatchObject({ checkoutKind: 'slot', slot: 'task', removed: true });
+    expect(existsSync(slot.path)).toBe(false);
+    expect(readdirSync(metadataDir)).toEqual([]);
+  });
+});

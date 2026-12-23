@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { loadConfig, resolveRepoContext } from './config.js';
 import { withOperationLock } from './operation-lock.js';
@@ -9,6 +9,9 @@ import {
   forgetCheckoutIdentity,
   readCheckoutIdentity,
   recordCheckoutIdentity,
+  scanCheckoutIdentities,
+  type CheckoutHeadPolicy,
+  type CheckoutIdentity,
 } from './checkout-identity.js';
 import { GwmError, type GwmErrorCode } from './errors.js';
 import { detectDefaultBranch, git, GitError } from './git.js';
@@ -160,6 +163,8 @@ export interface ListedWorktree {
   path: string;
   branch: string;
   slot?: string;
+  /** HEAD 处于 detached 状态；此时 branch 报 HEAD，删除需用 --path 定位。 */
+  detached?: boolean;
   dirty: boolean;
   prunable: boolean;
   prunableReason?: string;
@@ -203,6 +208,18 @@ export interface SwitchSlotBranchResult {
   created: boolean;
 }
 
+/** 孤儿身份元数据：对应目录已不是注册 worktree。 */
+export interface OrphanIdentity {
+  /** 元数据文件绝对路径。 */
+  file: string;
+  /** 元数据里记录的 checkout 路径；文件不可解析时不返回。 */
+  path?: string;
+  kind?: 'branch' | 'slot';
+  name?: string;
+  /** unregistered：记录合法但目录已不是注册 worktree；unreadable：元数据无法解析。 */
+  reason: 'unregistered' | 'unreadable';
+}
+
 /** prune 结果。 */
 export interface PruneWorktreesResult {
   url: string;
@@ -212,6 +229,9 @@ export interface PruneWorktreesResult {
   pruned: boolean;
   dryRun: boolean;
   candidates: Array<{ path: string; head?: string; protected: boolean; branch?: string }>;
+  /** 孤儿身份元数据；默认只报告，purgedOrphans 表示本次是否实际删除。 */
+  orphanIdentities: OrphanIdentity[];
+  purgedOrphans: boolean;
 }
 
 /** get 行为选项。 */
@@ -303,6 +323,12 @@ function checkoutRequest(
   branch: string | undefined,
   options: CheckoutQueryOptions & { from?: string } = {},
 ): CheckoutRequest {
+  if (branch === 'HEAD')
+    throw new GwmError(
+      'INVALID_ARGUMENT',
+      'HEAD 不是可用的 worktree 选择器：detached worktree 请用 gwm worktree remove --path <dir>，其余命令请改用 --slot 或分支名',
+      { branch },
+    );
   if (options.from && !branch) {
     throw new GwmError('INVALID_ARGUMENT', '--from 需要配合目标分支使用');
   }
@@ -1279,6 +1305,7 @@ function assertExistingCheckout(
   resolution: RepoResolution,
   request: CheckoutRequest,
   primary: string,
+  head: CheckoutHeadPolicy = 'exact',
 ): string {
   const dir = checkoutPath(resolution, request);
   if (!existsSync(dir) || !statSync(dir).isDirectory() || !isRegisteredWorktree(primary, dir)) {
@@ -1300,6 +1327,7 @@ function assertExistingCheckout(
       request.kind,
       request.kind === 'slot' ? request.slot! : request.branch!,
       resolution.worktreeEncoding,
+      { head },
     );
   }
   return dir;
@@ -1458,6 +1486,9 @@ export function listWorktrees(gitUrl: string, startDir?: string): ListWorktreesR
       checkoutKind: classified.checkoutKind,
       path: item.path,
       branch,
+      ...(item.branch === undefined && existsSync(item.path) && branch === 'HEAD'
+        ? { detached: true }
+        : {}),
       slot: classified.slot,
       dirty:
         existsSync(item.path) && statSync(item.path).isDirectory()
@@ -1476,12 +1507,54 @@ export function listWorktrees(gitUrl: string, startDir?: string): ListWorktreesR
   };
 }
 
+/** remove 行为选项。 */
+export interface RemoveWorktreeOptions extends CheckoutQueryOptions {
+  force?: boolean;
+  /** 按路径定位 checkout（等价于位置参数 dir）；detached 或已切到其它分支时用它。 */
+  path?: string;
+}
+
+/**
+ * 按路径解析待删除 checkout：身份元数据是唯一依据，未注册、无元数据或不可验证一律拒绝。
+ * 与 git worktree remove <path> 一致，删除对象是目录本身，因此不比对 HEAD 停在哪个分支；
+ * 目录是否 dirty、detached 提交是否受保护由后续保护检查决定。
+ */
+function resolveRemoveTargetByPath(
+  resolution: RepoResolution,
+  primary: string,
+  input: string,
+): { kind: CheckoutIdentity['kind']; name: string; dir: string } {
+  const dir = resolve(input);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw new GwmError(
+      'WORKTREE_MISSING',
+      '路径不存在；残留的 stale 注册信息请用 gwm worktree prune 清理',
+      { path: dir },
+    );
+  }
+  if (!isRegisteredWorktree(primary, dir)) {
+    throw new GwmError('PATH_COLLISION', '路径未指向此仓库注册的 worktree', { path: dir });
+  }
+  const identity = readCheckoutIdentity(primary, dir);
+  if (!identity) {
+    throw new GwmError(
+      'PATH_COLLISION',
+      'checkout 无身份元数据，无法证明 branch/slot 类型；拒绝按路径删除',
+      { path: dir },
+    );
+  }
+  assertCheckoutIdentity(primary, dir, identity.kind, identity.name, resolution.worktreeEncoding, {
+    head: 'allow-any',
+  });
+  return { kind: identity.kind, name: identity.name, dir };
+}
+
 /** 删除指定 branch/slot worktree；primary 不能通过该命令删除。 */
 export function removeWorktree(
   gitUrl: string,
   branch: string | undefined,
   startDir?: string,
-  options: CheckoutQueryOptions & { force?: boolean } = {},
+  options: RemoveWorktreeOptions = {},
 ): RemoveWorktreeResult {
   const resolved = loadConfig(startDir);
   const resolution = resolveRepo(gitUrl, resolved);
@@ -1493,12 +1566,29 @@ export function removeWorktree(
         repoRoot: resolution.repoRoot,
       });
     }
-    const request = checkoutRequest(branch, options);
-    if (request.kind === 'primary') {
-      throw new GwmError('INVALID_ARGUMENT', 'removeWorktree 需要指定 --worktree 或 --slot');
-    }
     const primary = primaryPath(resolution);
-    const dir = assertExistingCheckout(resolution, request, primary);
+    const target = (() => {
+      if (options.path) {
+        if (branch || options.slot)
+          throw new GwmError('INVALID_ARGUMENT', '--path 与 --worktree/--slot 互斥，只能选择其一', {
+            path: options.path,
+          });
+        return resolveRemoveTargetByPath(resolution, primary, options.path);
+      }
+      const request = checkoutRequest(branch, options);
+      if (request.kind === 'primary') {
+        throw new GwmError(
+          'INVALID_ARGUMENT',
+          'removeWorktree 需要指定 --worktree、--slot 或 --path',
+        );
+      }
+      // 按名字寻址只放宽 detached：目录被切到另一个真实分支仍算身份错位。
+      const dir = assertExistingCheckout(resolution, request, primary, 'allow-detached');
+      const name = (request.kind === 'slot' ? request.slot : request.branch)!;
+      return { kind: request.kind, name, dir };
+    })();
+    const dir = target.dir;
+    const attachedBranch = currentBranch(dir);
     const item = registeredWorktrees(primary).find(item => samePath(item.path, dir));
     if (item && !item.branch && !detachedHeadProtected(primary, item.head) && !options.force) {
       throw new GwmError(
@@ -1512,7 +1602,7 @@ export function removeWorktree(
       throw new GwmError(
         'WORKTREE_DIRTY',
         `目标 worktree 存在本地改动，默认拒绝删除。请先检查 ${dir}，确认可丢弃后再显式使用 --force。`,
-        { worktree: dir, branch: request.branch, slot: request.slot },
+        { worktree: dir, branch, slot: options.slot },
       );
     }
     git(['worktree', 'remove', ...(options.force ? ['--force'] : []), dir], { cwd: primary });
@@ -1521,21 +1611,44 @@ export function removeWorktree(
       url: gitUrl,
       repoRoot: resolution.repoRoot,
       cloneMode: resolution.cloneMode,
-      checkoutKind: request.kind,
+      checkoutKind: target.kind,
       path: dir,
-      branch: request.branch,
-      slot: request.slot,
+      branch:
+        target.kind === 'branch'
+          ? target.name
+          : attachedBranch === 'HEAD'
+            ? undefined
+            : attachedBranch,
+      slot: target.kind === 'slot' ? target.name : undefined,
       removed: true,
       pruned: false,
     };
   });
 }
 
-/** 清理 stale worktree 注册信息。 */
+/** 找出已失去注册 worktree 的身份元数据；Git 侧删干净后注册表里查不到，只能靠元数据反查。 */
+function collectOrphanIdentities(
+  primary: string,
+  registered: RegisteredWorktree[] = registeredWorktrees(primary),
+): OrphanIdentity[] {
+  const result: OrphanIdentity[] = [];
+  for (const entry of scanCheckoutIdentities(primary)) {
+    if (!entry.identity) {
+      result.push({ file: entry.file, reason: 'unreadable' });
+      continue;
+    }
+    const { path, kind, name } = entry.identity;
+    if (registered.some(item => samePath(item.path, path))) continue;
+    result.push({ file: entry.file, path, kind, name, reason: 'unregistered' });
+  }
+  return result;
+}
+
+/** 清理 stale worktree 注册信息，并识别已失去注册 worktree 的孤儿身份元数据。 */
 export function pruneWorktrees(
   gitUrl: string,
   startDir?: string,
-  options: { dryRun?: boolean; force?: boolean } = {},
+  options: { dryRun?: boolean; force?: boolean; purgeOrphans?: boolean } = {},
 ): PruneWorktreesResult {
   const resolved = loadConfig(startDir);
   const resolution = resolveRepo(gitUrl, resolved);
@@ -1546,8 +1659,11 @@ export function pruneWorktrees(
         repoRoot: resolution.repoRoot,
       });
     }
+    if (options.purgeOrphans && options.dryRun)
+      throw new GwmError('INVALID_ARGUMENT', '--purge-orphans 与 --dry-run 互斥，只能选择其一');
     const primary = primaryPath(resolution);
-    const candidates = registeredWorktrees(primary)
+    const registered = registeredWorktrees(primary);
+    const candidates = registered
       .filter(item => item.prunable)
       .map(item => ({
         path: item.path,
@@ -1555,6 +1671,8 @@ export function pruneWorktrees(
         branch: item.branch,
         protected: Boolean(item.branch) || detachedHeadProtected(primary, item.head),
       }));
+    // Git 侧删干净后注册表里查不到，只能靠元数据反查：path 不再是注册 worktree 即为孤儿。
+    const orphanIdentities = collectOrphanIdentities(primary, registered);
     if (!options.dryRun) {
       const unsafe = candidates.filter(item => !item.protected);
       if (unsafe.length && !options.force)
@@ -1565,6 +1683,8 @@ export function pruneWorktrees(
         );
       git(['worktree', 'prune', '--expire=now'], { cwd: primary });
       for (const item of candidates) forgetCheckoutIdentity(primary, item.path);
+      for (const orphan of options.purgeOrphans ? orphanIdentities : [])
+        if (existsSync(orphan.file)) unlinkSync(orphan.file);
     }
     return {
       url: gitUrl,
@@ -1574,6 +1694,8 @@ export function pruneWorktrees(
       pruned: !options.dryRun,
       dryRun: Boolean(options.dryRun),
       candidates,
+      orphanIdentities,
+      purgedOrphans: Boolean(options.purgeOrphans && !options.dryRun),
     };
   });
 }
@@ -2327,10 +2449,23 @@ export function doctorRepo(
     resolution = input;
   }
   const status = inspectRepoStatus(resolution, checkoutRequest(branch, options));
+  const recommendations = recommendationsFor(status);
+  const orphans = status.layout.valid ? collectOrphanIdentities(primaryPath(resolution)) : [];
+  if (orphans.length) {
+    const argv = ['gwm', 'worktree', 'prune', '--purge-orphans'];
+    recommendations.push({
+      code: 'WORKTREE_UNREGISTERED',
+      message: `发现 ${orphans.length} 条孤儿 checkout 身份元数据（对应目录已不是注册 worktree）；确认后用 ${argv.join(' ')} 清理。`,
+      command: argv.join(' '),
+      destructive: false,
+      argv,
+      requiresConfirmation: true,
+    });
+  }
   return {
     healthy: status.issues.length === 0,
     status,
-    recommendations: recommendationsFor(status),
+    recommendations,
   };
 }
 

@@ -41,12 +41,16 @@ legacy 默认斜杠转 __，feat/a 与 feat__a、branch/slot 命名空间可能�
 ```bash
 gwm worktree remove <repo-ref> --worktree <branch> --json
 gwm worktree remove <repo-ref> --slot <name> --json
+gwm worktree remove <repo-ref> <dir> --json
 gwm worktree prune <repo-ref> --dry-run --json
+gwm worktree prune <repo-ref> --purge-orphans --json
 ```
 
-remove 只用 Git worktree remove，不在失败后递归删除兜底，不移除命名分支 ref，成功 `removed:true, pruned:false`。已验证 slot 的 detached HEAD 若无其他 ref 保护返回 `DETACHED_HEAD_UNPROTECTED`；只有明确允许丢弃孤立提交才 --force。branch 身份不匹配仍拒绝，force 不绕过身份。
+remove 只用 Git worktree remove，不在失败后递归删除兜底，不移除命名分支 ref，成功 `removed:true, pruned:false`。选择器分两类：位置参数 `<dir>` / `--path <dir>` 按路径删（语义同 `git worktree remove <path>`，只认身份元数据，不看 HEAD 停在哪个分支）；`--worktree <branch>` / `--slot <name>` 按名字删（允许 detached，目录挂在另一个真实分支上仍 `BRANCH_MISMATCH`，force 不放行）。路径未注册、无元数据或元数据不可验证一律 `PATH_COLLISION`。已验证 slot 的 detached HEAD 若无其他 ref 保护返回 `DETACHED_HEAD_UNPROTECTED`；只有明确允许丢弃孤立提交才 --force。force 是数据丢失授权，不是身份错位授权。
 
 prune dry-run 返回 candidates（path/head/branch/protected）且 `pruned:false`。检查每个候选，尤其 `protected:false` 的 detached HEAD。执行默认拒绝未保护 detached；用户确认孤立提交可丢弃后才 `--force`。正常执行 `pruned:true` 表示运行过 prune，不保证候选非空。保留命名 branch refs，不自动清理用户文件。
+
+prune 还返回 `orphanIdentities`：`git worktree list` 已查不到、但 `.git/gwm/checkouts/*.json` 仍残留的身份元数据（例如绕开 gwm 手工 `git worktree remove --force` 后的残留）。dry-run 与默认执行都只报告，`purgedOrphans:false`；确认候选后 `--purge-orphans` 才删除文件，且与 `--dry-run` 互斥。doctor 发现孤儿时追加 `WORKTREE_UNREGISTERED` 建议，`requiresConfirmation:true`。
 
 ## 错误诊断
 

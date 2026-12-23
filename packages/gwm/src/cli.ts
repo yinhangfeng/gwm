@@ -541,17 +541,25 @@ export async function createProgram(): Promise<Command> {
       worktree
         .command('remove')
         .description('删除指定 branch/slot worktree')
-        .argument('<repo-ref>', 'Git URL、exact repo、group/repo 或 host/group/repo'),
-    ).option('--force', '允许删除 dirty worktree'),
-  ).action((ref: string, options: Record<string, unknown>) => {
+        .argument('<repo-ref>', 'Git URL、exact repo、group/repo 或 host/group/repo')
+        .argument('[dir]', '按路径删除，语义同 git worktree remove <path>'),
+    )
+      .option('--force', '允许删除 dirty worktree 或无 ref 保护的 detached 提交')
+      .option('--path <dir>', '等价的位置参数写法，便于脚本显式表达'),
+  ).action((ref: string, dir: string | undefined, options: Record<string, unknown>) => {
     const { branch, slot } = resolveCheckoutTarget(options);
-    if (!branch && !slot) {
-      throw new GwmError('INVALID_ARGUMENT', 'worktree remove 需要 --worktree 或 --slot');
+    const path = dir ?? (options.path as string | undefined);
+    if (dir && options.path) {
+      throw new GwmError('INVALID_ARGUMENT', '位置参数 dir 与 --path 只能选择其一');
+    }
+    if (!branch && !slot && !path) {
+      throw new GwmError('INVALID_ARGUMENT', 'worktree remove 需要 --worktree、--slot 或目录路径');
     }
     const repoRef = resolveRepoRef(ref);
     const result = {
       ...removeWorktree(repoRef.gitUrl, branch, undefined, {
         slot,
+        path,
         force: Boolean(options.force),
       }),
       repoRef,
@@ -563,21 +571,31 @@ export async function createProgram(): Promise<Command> {
   addJsonOption(
     worktree
       .command('prune')
-      .description('清理 stale worktree 注册信息')
+      .description('清理 stale worktree 注册信息与孤儿身份元数据')
       .argument('<repo-ref>', 'Git URL、exact repo、group/repo 或 host/group/repo')
       .option('--dry-run', '预览候选，不清理记录')
-      .option('--force', '显式允许清理未保护 detached HEAD'),
+      .option('--force', '显式允许清理未保护 detached HEAD')
+      .option('--purge-orphans', '删除已失去注册 worktree 的孤儿身份元数据'),
   ).action((ref: string, options: Record<string, unknown>) => {
     const repoRef = resolveRepoRef(ref);
     const result = {
       ...pruneWorktrees(repoRef.gitUrl, undefined, {
         dryRun: Boolean(options.dryRun),
         force: Boolean(options.force),
+        purgeOrphans: Boolean(options.purgeOrphans),
       }),
       repoRef,
     };
     if (wantsJson(options)) outputJson(result);
-    else console.log(result.primary);
+    else {
+      console.log(result.primary);
+      for (const orphan of result.orphanIdentities) {
+        const label =
+          orphan.path ??
+          `${orphan.file}${orphan.reason === 'unreadable' ? '（元数据无法解析）' : ''}`;
+        console.log(`${result.purgedOrphans ? 'purged' : 'orphan'}: ${label}`);
+      }
+    }
   });
 
   addJsonOption(
