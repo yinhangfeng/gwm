@@ -1751,6 +1751,19 @@ describe('detached branch worktree 与孤儿身份元数据', () => {
       expect.objectContaining({ code: 'PATH_COLLISION' }),
     );
     expect(existsSync(join(legacy, 'README.md'))).toBe(true);
+
+    // primary 本身不是可删除的 worktree，语义上属于参数错误而不是身份冲突。
+    expect(() => removeWorktree(url, undefined, root, { path: primary.path })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
+    );
+    expect(existsSync(join(primary.path, 'README.md'))).toBe(true);
+
+    // 路径与名字是互斥选择器，同时给出即拒绝。
+    const branch = getRepo(url, 'feat/pick-one', root, { from: 'main' }).path;
+    expect(() => removeWorktree(url, 'feat/pick-one', root, { path: branch })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
+    );
+    expect(existsSync(join(branch, 'README.md'))).toBe(true);
   });
 
   it('detached branch worktree 的游离提交不受 ref 保护时仍需 --force', () => {
@@ -1813,6 +1826,8 @@ describe('detached branch worktree 与孤儿身份元数据', () => {
     expect(purged.purgedOrphans).toBe(true);
     expect(readdirSync(metadataDir)).toEqual([]);
     expect(pruneWorktrees(url, root, { dryRun: true }).orphanIdentities).toEqual([]);
+    // 没有孤儿可删时 purgedOrphans 必须为 false，否则输出会把空跑标成已清理
+    expect(pruneWorktrees(url, root, { purgeOrphans: true }).purgedOrphans).toBe(false);
   });
 
   it('slot 既有语义不变：切分支仍可删除，在册元数据不被孤儿清理误删', () => {

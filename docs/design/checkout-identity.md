@@ -53,7 +53,8 @@ gwm worktree remove <repo-ref> --slot <name> [--force]
 
 - 路径寻址：先确认目录是注册 worktree，再读身份元数据判定 `kind`/`name`，以 `allow-any` 校验。
   删除对象是目录本身，因此目录停在 detached、甚至被切到另一个真实分支都能删；
-  目录未注册、无元数据、元数据无法验证（含 token/gitDir 不符）都是 `PATH_COLLISION`。
+  目录未注册、无元数据、元数据无法验证（含 token/gitDir 不符）都是 `PATH_COLLISION`；
+  路径指向 primary 本身则报 `INVALID_ARGUMENT`（primary 不是可删除的 worktree）。
 - 名字寻址：走原有路径推导 + `assertExistingCheckout`，HEAD 策略为 `allow-detached`；
   目录挂在另一个真实分支上属于身份错位，`--force` 也不放行，需改用路径寻址。
 - 位置参数 `<dir>` 与 `--path` 同时给出返回 `INVALID_ARGUMENT`；路径与 `--worktree`/`--slot`

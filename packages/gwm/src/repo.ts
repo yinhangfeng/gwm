@@ -163,7 +163,7 @@ export interface ListedWorktree {
   path: string;
   branch: string;
   slot?: string;
-  /** HEAD 处于 detached 状态；此时 branch 报 HEAD，删除需用 --path 定位。 */
+  /** HEAD 处于 detached 状态：branch 报 HEAD，按名字或按路径都能删。 */
   detached?: boolean;
   dirty: boolean;
   prunable: boolean;
@@ -229,7 +229,7 @@ export interface PruneWorktreesResult {
   pruned: boolean;
   dryRun: boolean;
   candidates: Array<{ path: string; head?: string; protected: boolean; branch?: string }>;
-  /** 孤儿身份元数据；默认只报告，purgedOrphans 表示本次是否实际删除。 */
+  /** 孤儿身份元数据；默认只报告，purgedOrphans 表示本次是否真的删掉了孤儿元数据。 */
   orphanIdentities: OrphanIdentity[];
   purgedOrphans: boolean;
 }
@@ -326,7 +326,7 @@ function checkoutRequest(
   if (branch === 'HEAD')
     throw new GwmError(
       'INVALID_ARGUMENT',
-      'HEAD 不是可用的 worktree 选择器：detached worktree 请用 gwm worktree remove --path <dir>，其余命令请改用 --slot 或分支名',
+      'HEAD 不是可用的 worktree 选择器：detached worktree 请用 gwm worktree remove <repo-ref> <dir> 定位，其余命令请改用 --slot 或分支名',
       { branch },
     );
   if (options.from && !branch) {
@@ -1532,6 +1532,11 @@ function resolveRemoveTargetByPath(
       { path: dir },
     );
   }
+  if (samePath(dir, primary)) {
+    throw new GwmError('INVALID_ARGUMENT', 'primary 不能通过 worktree remove 删除', {
+      path: dir,
+    });
+  }
   if (!isRegisteredWorktree(primary, dir)) {
     throw new GwmError('PATH_COLLISION', '路径未指向此仓库注册的 worktree', { path: dir });
   }
@@ -1570,7 +1575,7 @@ export function removeWorktree(
     const target = (() => {
       if (options.path) {
         if (branch || options.slot)
-          throw new GwmError('INVALID_ARGUMENT', '--path 与 --worktree/--slot 互斥，只能选择其一', {
+          throw new GwmError('INVALID_ARGUMENT', '目录与 --worktree/--slot 互斥，只能选择其一', {
             path: options.path,
           });
         return resolveRemoveTargetByPath(resolution, primary, options.path);
@@ -1579,7 +1584,7 @@ export function removeWorktree(
       if (request.kind === 'primary') {
         throw new GwmError(
           'INVALID_ARGUMENT',
-          'removeWorktree 需要指定 --worktree、--slot 或 --path',
+          'removeWorktree 需要指定 --worktree、--slot 或 worktree 目录',
         );
       }
       // 按名字寻址只放宽 detached：目录被切到另一个真实分支仍算身份错位。
@@ -1673,6 +1678,7 @@ export function pruneWorktrees(
       }));
     // Git 侧删干净后注册表里查不到，只能靠元数据反查：path 不再是注册 worktree 即为孤儿。
     const orphanIdentities = collectOrphanIdentities(primary, registered);
+    let purged = 0;
     if (!options.dryRun) {
       const unsafe = candidates.filter(item => !item.protected);
       if (unsafe.length && !options.force)
@@ -1684,7 +1690,10 @@ export function pruneWorktrees(
       git(['worktree', 'prune', '--expire=now'], { cwd: primary });
       for (const item of candidates) forgetCheckoutIdentity(primary, item.path);
       for (const orphan of options.purgeOrphans ? orphanIdentities : [])
-        if (existsSync(orphan.file)) unlinkSync(orphan.file);
+        if (existsSync(orphan.file)) {
+          unlinkSync(orphan.file);
+          purged += 1;
+        }
     }
     return {
       url: gitUrl,
@@ -1695,7 +1704,7 @@ export function pruneWorktrees(
       dryRun: Boolean(options.dryRun),
       candidates,
       orphanIdentities,
-      purgedOrphans: Boolean(options.purgeOrphans && !options.dryRun),
+      purgedOrphans: purged > 0,
     };
   });
 }

@@ -540,7 +540,7 @@ export async function createProgram(): Promise<Command> {
     addCheckoutOptions(
       worktree
         .command('remove')
-        .description('删除指定 branch/slot worktree')
+        .description('删除 branch/slot worktree：按名字或按目录')
         .argument('<repo-ref>', 'Git URL、exact repo、group/repo 或 host/group/repo')
         .argument('[dir]', '按路径删除，语义同 git worktree remove <path>'),
     )

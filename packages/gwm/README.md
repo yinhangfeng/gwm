@@ -83,7 +83,7 @@ primary 校验精确 Git 根及普通 Git dir/common dir 身份，拒绝 linked 
 - update --force 仅经授权才 reset --hard，可能丢弃 tracked 改动与本地提交。
 - switch --force 仅丢弃 tracked 改动，保留未跟踪/ignored 文件，不 clean；目标冲突预检后仍可失败。不带 --from 的 switch 优先本地分支（无需远端），缺失时只 fetch 精确 refs/heads，不接受同名 tag/陈旧引用；目标分支语法和冲突先校验再丢弃。
 - remove 使用 Git worktree remove，无递归删除失败兜底，保留命名分支 ref；成功 removed:true、**pruned:false**。选择器有三个：位置参数 `<dir>` / `--path <dir>`、`--worktree <branch>`、`--slot <name>`，三者互斥。force 删除 worktree 可能丢失其中未跟踪/ignored 文件，不能套用 switch 的保留保证。
-- 两种寻址的校验强度不同：**按路径**只认身份元数据（目录已注册 + kind/name/gitDir/token 一致，否则 `PATH_COLLISION`），不比对 HEAD 停在哪个分支，与 `git worktree remove <path>` 一致；**按名字**比对原分支，允许 detached HEAD，但目录挂在另一个真实分支上仍报 `BRANCH_MISMATCH`（force 也不放行）。slot 不比对 symbolic-ref 的既有语义不变。
+- 两种寻址的校验强度不同：**按路径**只认身份元数据（目录已注册 + kind/name/gitDir/token 一致，否则 `PATH_COLLISION`；指向 primary 为 `INVALID_ARGUMENT`），不比对 HEAD 停在哪个分支，与 `git worktree remove <path>` 一致；**按名字**比对原分支，允许 detached HEAD，但目录挂在另一个真实分支上仍报 `BRANCH_MISMATCH`（force 也不放行）。slot 不比对 symbolic-ref 的既有语义不变。
 - 无其他 ref 保护的 detached HEAD 默认 `DETACHED_HEAD_UNPROTECTED` 拒绝删除/prune，明确确认丢弃孤立提交才 --force。prune 先 --dry-run 看 candidates 的 path/head/branch/protected；预览 pruned:false，执行 pruned:true 表示运行过，不代表非空。force 不绕过 checkout 身份检查。
 - 孤儿身份元数据：绕开 gwm 用 `git worktree remove` 后，`.git/gwm/checkouts/<sha256(path)>.json` 失去对应注册，`git worktree list` 里查不到，prune 因此永远发现不了。现在 prune 每次扫元数据目录，`path` 不再是注册 worktree（或文件无法解析）即列为 `orphanIdentities`；dry-run 与默认执行都只报告（`purgedOrphans:false`），确认后 `prune --purge-orphans` 才删除，且与 `--dry-run` 互斥。doctor 发现孤儿时追加 `WORKTREE_UNREGISTERED` 建议（`requiresConfirmation:true`）。
 
